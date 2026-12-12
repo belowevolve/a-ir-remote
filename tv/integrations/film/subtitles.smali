@@ -65,13 +65,6 @@
     return-object v0
 .end method
 
-.method private airClearSubtitleOffset()V
-    .locals 1
-    const/4 v0, 0x0
-    iput v0, p0, Lmov/film/PlayerActivity;->cueShift:I
-    return-void
-.end method
-
 .method airSubtitlePlayerControls()[Landroid/view/View;
     .locals 1
     invoke-direct {p0}, Lmov/film/PlayerActivity;->layers()[Landroid/view/View;
@@ -183,5 +176,60 @@
 .method airShowSubtitles(ILmov/film/SubsOnline$Found;Ljava/lang/String;Ljava/lang/String;ZLjava/util/List;Ljava/lang/String;ZZLmov/film/SubsSync$Fit;)V
     .locals 0
     invoke-direct/range {p0 .. p10}, Lmov/film/PlayerActivity;->showOnlineCues(ILmov/film/SubsOnline$Found;Ljava/lang/String;Ljava/lang/String;ZLjava/util/List;Ljava/lang/String;ZZLmov/film/SubsSync$Fit;)V
+    return-void
+.end method
+
+.method airSubtitleVideo()Ljava/lang/String;
+    .locals 1
+    iget-object v0, p0, Lmov/film/PlayerActivity;->url:Ljava/lang/String;
+    return-object v0
+.end method
+
+.method airSubtitleDuration()I
+    .locals 1
+    invoke-direct {p0}, Lmov/film/PlayerActivity;->duration()I
+    move-result v0
+    return v0
+.end method
+
+.method airSpeechSide(Ljava/lang/String;)Lmov/film/Align$Side;
+    .locals 1
+    invoke-direct {p0, p1}, Lmov/film/PlayerActivity;->ownSide(Ljava/lang/String;)Lmov/film/Align$Side;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method airSpeechBlocked(Lmov/film/Align$Side;)Z
+    .locals 1
+    invoke-direct {p0, p1}, Lmov/film/PlayerActivity;->speechBlocked(Lmov/film/Align$Side;)Ljava/lang/String;
+    move-result-object v0
+    invoke-virtual {v0}, Ljava/lang/String;->isEmpty()Z
+    move-result v0
+    xor-int/lit8 v0, v0, 0x1
+    return v0
+.end method
+
+.method airSubtitleChoice()Lmov/film/SubsOnline$Found;
+    .locals 1
+    iget-object v0, p0, Lmov/film/PlayerActivity;->onlineChoice:Lmov/film/SubsOnline$Found;
+    return-object v0
+.end method
+
+.method airSubtitleFitted()Z
+    .locals 1
+    iget-object v0, p0, Lmov/film/PlayerActivity;->onlineFit:Lmov/film/SubsSync$Fit;
+    if-eqz v0, :no
+    const/4 v0, 0x1
+    return v0
+    :no
+    const/4 v0, 0x0
+    return v0
+.end method
+
+.method airApplyFit(Ljava/util/List;Lmov/film/SubsSync$Fit;)V
+    .locals 0
+    iput-object p2, p0, Lmov/film/PlayerActivity;->onlineFit:Lmov/film/SubsSync$Fit;
+    iput-object p1, p0, Lmov/film/PlayerActivity;->cues:Ljava/util/List;
+    invoke-direct {p0}, Lmov/film/PlayerActivity;->beat()V
     return-void
 .end method

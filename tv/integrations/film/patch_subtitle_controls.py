@@ -105,46 +105,41 @@ def subtitle_timing(player):
     .locals 0
     return-void
 .end method""")
-    # Keep a manual offset while switching or temporarily hiding subtitles for the same video.
-    player = edit(player, 'forgetSubtitles()V', lambda body: replace(body,
-        f'    iput v2, p0, {PLAYER}->cueShift:I\n\n', ''))
-    player = edit(player, 'loadSubtitles(ILmov/film/Source$Subtitle;)V', lambda body: replace(body,
-        f'    iput v3, p0, {PLAYER}->cueShift:I\n\n', ''))
-    # The compiler renumbers this synthetic setter when other player fields change.
-    player = replace(player, f'    iput p1, p0, {PLAYER}->cueShift:I\n\n    return p1',
-        f'    iget p1, p0, {PLAYER}->cueShift:I\n\n    return p1')
-    forget = f'    invoke-direct {{p0}}, {PLAYER}->forgetSubtitles()V'
-    for signature in ('jumpReady(I)V', 'nextEpisodeReady(I)V',
-                      'moveTo(Lmov/film/Elsewhere$Found;Lmov/film/Source$Voice;II)V'):
-        player = edit(player, signature, lambda body: replace(body, forget, forget +
-            f'\n    invoke-direct {{p0}}, {PLAYER}->airClearSubtitleOffset()V'))
+    # Keep an existing correction on resume, but never transfer it to a new track.
+    player = edit(player, f'pickOnline({FOUND}{STRING})V', lambda body: replace(body,
+        '    const/4 v0, 0x0', f'    const/4 v0, 0x0\n    iput v0, p0, {PLAYER}->cueShift:I'))
+    player = edit(player, 'resumeOnlineSubs()V', lambda body: replace(body,
+        '    if-nez v2, :cond_5', f'    if-nez v2, :cond_5\n    iput v10, p0, {PLAYER}->cueShift:I'))
+    # The online callback clears the offset before publishing cues. Only the
+    # resume callback may supply a nonzero adjustment after a saved fit.
+    setter = f'    iput p1, p0, {PLAYER}->cueShift:I'
+    player = replace(player, setter, f'    if-eqz p1, :keep_nudge\n{setter}\n    :keep_nudge')
 
-    def resume(body):
-        saved = '    const-string v3, "subsUrl"'
-        body = replace(body, saved, f"""    const-string v3, "subsNudge"
-    invoke-virtual {{v2, v3, v0}}, Landroid/content/Intent;->getIntExtra({STRING}I)I
-    move-result v3
-    if-eqz v3, :air_resume_url
-    iput v3, p0, {PLAYER}->cueShift:I
-    :air_resume_url
+    # Both site and online downloads publish their cues through this main-thread setter.
+    setter = f'    iput-object p1, p0, {PLAYER}->cues:{LIST}'
+    player = replace(player, setter, setter +
+        f'\n    invoke-static {{p0, p1}}, Lmov/film/SubtitleSync;->selected({PLAYER}{LIST})V')
+    for signature in ('forgetSubtitles()V', 'onDestroy()V'):
+        player = edit(player, signature, lambda body: re.sub(r'(    \.locals \d+\n)',
+            rf'\1    invoke-static {{p0}}, Lmov/film/SubtitleSync;->cancel({PLAYER})V\n', body, count=1))
+    return player
 
-{saved}""")
-        start = body.index('    :cond_2\n')
-        end = body.index('    :cond_6\n')
-        return body[:start] + f"""    :cond_2
-    iget-object v2, p0, {PLAYER}->url:{STRING}
-    invoke-direct {{p0, v4, v3, v6, v2}}, {PLAYER}->{TAKE}
-    return-void
 
-""" + body[end:]
-    player = edit(player, 'resumeOnlineSubs()V', resume)
-    saved_nudge = f"""    iget v2, p0, {PLAYER}->cueShift:I
-
-    iput v2, v9, Lmov/film/History$Item;->subsNudge:I
-
-"""
-    return edit(player, 'remember(ZZ)V', lambda body: replace(
-        replace(body, saved_nudge, ''), '    :cond_f\n', '    :cond_f\n' + saved_nudge))
+def speech_windows(tree):
+    # Eight shorter samples keep early/late agreement checks within the TV decode budget.
+    path = tree / 'Speech.smali'
+    text = path.read_text()
+    window_ms = 45_000
+    for anchor, before, after in (
+        ('.field static final WINDOW_MS:I = ', 90000, window_ms),
+        ('const-wide/32 v8, ', 90000, window_ms),
+        ('const-wide/32 v12, ', 90000, window_ms),
+        ('const-wide/32 v0, ', 45000, window_ms // 2),
+        ('const/16 v2, ', 9000, window_ms // 10),
+        ('const/16 v1, ', 4500, window_ms // 20),
+    ):
+        text = replace(text, anchor + hex(before) + '\n', anchor + hex(after) + '\n')
+    path.write_text(text)
 
 
 def player_menus(tree, player):
@@ -640,7 +635,8 @@ def patch_tree(tree, drawables):
 ''' + body[end:]
     subs.write_text(edit(subs.read_text(), f'at({LIST}I){STRING}', current_cue))
     player = replace(player, '.field private subsTurn:I', '.field private volatile subsTurn:I\n'
-                     '.field private airSubtitlePickerOpen:Z')
+                     '.field private airSubtitlePickerOpen:Z\n.field airSync:Lmov/film/SubtitleSync;')
+    speech_windows(tree)
     player = subtitle_timing(player)
     player = edit(player, 'subsTail(Landroid/view/View;)V', panel)
     player = edit(player, 'onKeyDown(ILandroid/view/KeyEvent;)Z', lambda body: replace(body, '    .locals 4\n', f'''    .locals 4
@@ -714,6 +710,14 @@ def compile_adapter(work, build, java, android, env, drawables):
             native void airAddSubtitleRow(android.view.View view);
             native void airShiftSubtitles(int shift);
             native void airSetSubtitleShift(int shift);
+            SubtitleSync airSync;
+            native String airSubtitleVideo();
+            native int airSubtitleDuration();
+            native Align.Side airSpeechSide(String video);
+            native boolean airSpeechBlocked(Align.Side side);
+            native SubsOnline.Found airSubtitleChoice();
+            native boolean airSubtitleFitted();
+            native void airApplyFit(List<?> cues, SubsSync.Fit fit);
             native int airSubtitleTurn();
             native void airShowSubtitles(int turn, SubsOnline.Found choice, String label, String video,
                 boolean again, List<?> cues, String message, boolean partial, boolean later, SubsSync.Fit fit);
@@ -743,12 +747,26 @@ def compile_adapter(work, build, java, android, env, drawables):
         'Subs': 'final class Subs { static final class Cue { public int from; public String text; } }',
         'SubsOnline': '''final class SubsOnline {
             static final class Found {
+                double fps;
                 Found(String language, String url, String release, boolean cam, double fps) {}
             }
             static native List<Found> search(String imdb, boolean movie, int season, int episode);
             static native List<?> load(Found choice) throws java.io.IOException;
         }''',
-        'SubsSync': 'final class SubsSync { static final class Fit {} }',
+        'Align': '''final class Align {
+            static final class Side {}
+            static final class Job { Job(long limit) {} native void cancel(); native boolean isCancelled(); }
+        }''',
+        'Speech': '''final class Speech {
+            static native List<?> windows(android.content.Context context, Align.Side side, long duration, Align.Job job);
+        }''',
+        'SubsSpeech': '''final class SubsSpeech {
+            static native SubsSync.Fit fit(List<?> windows, List<?> cues, long duration, double fps);
+        }''',
+        'SubsSync': '''final class SubsSync {
+            static final class Fit { boolean ok; }
+            static native List<?> apply(List<?> cues, Fit fit);
+        }''',
         'Diag': 'final class Diag { public static native void e(String message, Throwable failure); }',
         'Lang': 'final class Lang { static native boolean en(); }',
     }
