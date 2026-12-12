@@ -69,6 +69,46 @@ def payload(apk):
                 if not signature_entry(name) and not re.fullmatch(r"classes\d*\.dex", name)}
 
 
+def patch_tree(decoded):
+    film = decoded / "smali/mov/film"
+    if "airHomeMetadata" not in (film / "TvRows$Api26.smali").read_text():
+        raise ValueError("Input APK lacks existing Air Home badge metadata")
+    for cls in ("Tmdb", "GeMovieSource"):
+        if ".method static lighter(Ljava/lang/String;I)Ljava/lang/String;" not in (film / f"{cls}.smali").read_text():
+            raise ValueError(f"{cls}.lighter cache normalization changed")
+    loader = (film / "ImageLoader.smali").read_text()
+    for required in ('const-string v2, "posters"', 'const-string v0, "MD5"', 'const-string v2, "UTF-8"', '->getCacheDir()Ljava/io/File;', '->lighter(Ljava/lang/String;I)Ljava/lang/String;'):
+        if required not in loader:
+            raise ValueError("ImageLoader cache layout changed")
+    provider = film / "TvArt.smali"
+    provider.write_text(patch_provider(provider.read_text()))
+
+
+
+def compile_adapter(work, build, java, android, env):
+    print("Run cache boundary regressions and compile helper...", flush=True)
+    host = work / "host"
+    host.mkdir()
+    run([java.with_name("javac"), "--release", "8", "-d", host, ROOT / "CleanPosterCache.java", ROOT / "CleanPosterCacheTest.java"], env)
+    print(run([java, "-cp", host, "mov.film.CleanPosterCacheTest"], env).strip(), flush=True)
+    classes, dex = work / "classes", work / "dex"
+    classes.mkdir()
+    dex.mkdir()
+    stubs = []
+    for cls in ("Tmdb", "GeMovieSource"):
+        stub = work / f"{cls}.java"
+        stub.write_text(f"package mov.film; final class {cls} {{ static String lighter(String u, int w) {{ return u; }} }}")
+        stubs.append(stub)
+    run([java.with_name("javac"), "--release", "8", "-cp", android, "-d", classes, ROOT / "CleanArtwork.java", ROOT / "CleanPosterCache.java", *stubs], env)
+    stubjar = work / "compile-only-stubs.jar"
+    with zipfile.ZipFile(stubjar, "w") as archive:
+        for cls in ("Tmdb", "GeMovieSource"):
+            archive.write(classes / f"mov/film/{cls}.class", f"mov/film/{cls}.class")
+    run([build / "d8", "--min-api", "24", "--lib", android, "--classpath", stubjar, "--output", dex,
+         classes / "mov/film/CleanArtwork.class", classes / "mov/film/CleanPosterCache.class"], env)
+    return dex / "classes.dex"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apk", type=Path, help="Existing TV APK with airhome_badges metadata")
@@ -103,39 +143,9 @@ def main():
         decoded = work / "decoded"
         print("Decode and validate provider/cache contract...", flush=True)
         run(apktool + ["d", "--no-res", "-o", decoded, source], env)
-        film = decoded / "smali/mov/film"
-        if "airHomeMetadata" not in (film / "TvRows$Api26.smali").read_text():
-            raise ValueError("Input APK lacks existing Air Home badge metadata")
-        for cls in ("Tmdb", "GeMovieSource"):
-            if ".method static lighter(Ljava/lang/String;I)Ljava/lang/String;" not in (film / f"{cls}.smali").read_text():
-                raise ValueError(f"{cls}.lighter cache normalization changed")
-        loader = (film / "ImageLoader.smali").read_text()
-        for required in ('const-string v2, "posters"', 'const-string v0, "MD5"', 'const-string v2, "UTF-8"', '->getCacheDir()Ljava/io/File;', '->lighter(Ljava/lang/String;I)Ljava/lang/String;'):
-            if required not in loader:
-                raise ValueError("ImageLoader cache layout changed")
-        provider = film / "TvArt.smali"
-        provider.write_text(patch_provider(provider.read_text()))
+        patch_tree(decoded)
 
-        print("Run cache boundary regressions and compile helper...", flush=True)
-        host = work / "host"
-        host.mkdir()
-        run([args.java_home / "bin/javac", "--release", "8", "-d", host, ROOT / "CleanPosterCache.java", ROOT / "CleanPosterCacheTest.java"], env)
-        print(run([java, "-cp", host, "mov.film.CleanPosterCacheTest"], env).strip(), flush=True)
-        classes, dex = work / "classes", work / "dex"
-        classes.mkdir()
-        dex.mkdir()
-        stubs = []
-        for cls in ("Tmdb", "GeMovieSource"):
-            stub = work / f"{cls}.java"
-            stub.write_text(f"package mov.film; final class {cls} {{ static String lighter(String u, int w) {{ return u; }} }}")
-            stubs.append(stub)
-        run([args.java_home / "bin/javac", "--release", "8", "-cp", android, "-d", classes, ROOT / "CleanArtwork.java", ROOT / "CleanPosterCache.java", *stubs], env)
-        stubjar = work / "compile-only-stubs.jar"
-        with zipfile.ZipFile(stubjar, "w") as archive:
-            for cls in ("Tmdb", "GeMovieSource"):
-                archive.write(classes / f"mov/film/{cls}.class", f"mov/film/{cls}.class")
-        run([build / "d8", "--min-api", "24", "--lib", android, "--classpath", stubjar, "--output", dex,
-             classes / "mov/film/CleanArtwork.class", classes / "mov/film/CleanPosterCache.class"], env)
+        adapter = compile_adapter(work, build, java, android, env)
         rebuilt = work / "rebuilt.apk"
         run(apktool + ["b", "-o", rebuilt, decoded], env)
         unsigned = work / "unsigned.apk"
@@ -146,7 +156,7 @@ def main():
                     continue
                 data = changed.read("classes.dex") if item.filename == "classes.dex" else original.read(item.filename)
                 result.writestr(item, data)
-            result.write(dex / "classes.dex", "classes2.dex", compress_type=zipfile.ZIP_DEFLATED)
+            result.write(adapter, "classes2.dex", compress_type=zipfile.ZIP_DEFLATED)
         aligned, signed = work / "aligned.apk", work / "signed.apk"
         run([build / "zipalign", "-P", "16", "-f", "4", unsigned, aligned], env)
         password = args.ks_pass_file

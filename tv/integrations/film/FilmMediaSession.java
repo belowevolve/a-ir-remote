@@ -2,6 +2,7 @@ package mov.film.airvoice;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -48,8 +49,13 @@ public final class FilmMediaSession implements InvocationHandler {
         session = new MediaSession(activity, "film.mov");
         session.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
         session.setCallback(new MediaSession.Callback() {
+            @Override public boolean onMediaButtonEvent(Intent intent) {
+                KeyEvent event = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+                return (event != null && sendPickerKey(event)) || super.onMediaButtonEvent(intent);
+            }
             @Override public void onPlay() { action("play"); }
             @Override public void onPause() { action("pause"); }
+            @Override public void onStop() { action("pause"); }
             @Override public void onSeekTo(long position) { seek(position); }
             @Override public void onFastForward() { action("seekForward"); }
             @Override public void onRewind() { action("seekBack"); }
@@ -62,6 +68,17 @@ public final class FilmMediaSession implements InvocationHandler {
     private boolean current() {
         Activity activity = owner.get();
         return active == this && session != null && activity != null && !activity.isFinishing() && !activity.isDestroyed();
+    }
+    private boolean sendPickerKey(KeyEvent event) {
+        Activity activity = owner.get();
+        if (!current() || activity == null) return false;
+        try {
+            Method route = activity.getClass().getDeclaredMethod("airSubtitlePickerMediaKey", KeyEvent.class);
+            route.setAccessible(true);
+            return (Boolean) route.invoke(activity, event);
+        } catch (ReflectiveOperationException error) {
+            return false;
+        }
     }
     private Object call(String name) throws ReflectiveOperationException { return api.getMethod(name).invoke(player); }
     private void detach() {
@@ -98,7 +115,7 @@ public final class FilmMediaSession implements InvocationHandler {
     }
     private void publish() throws ReflectiveOperationException {
         if (!current()) return;
-        long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE |
+        long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_STOP |
             PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS;
         int state = PlaybackState.STATE_NONE; long position = 0, duration = 0; float speed = 0f;
         if (player != null) {

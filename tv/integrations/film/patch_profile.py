@@ -35,14 +35,14 @@ def run(args, env=None):
 
 
 def method(text, signature):
-    pattern = re.compile(r'^\.method [^\n]*' + re.escape(signature) + r'\n.*?^\.end method', re.M | re.S)
+    pattern = re.compile(r'^\.method (?:[^\n]* )?' + re.escape(signature) + r'\n.*?^\.end method', re.M | re.S)
     matches = list(pattern.finditer(text))
     if len(matches) != 1:
         raise Incompatible('Expected one method: ' + signature)
     return matches[0]
 
 
-def _attach_metadata(tree):
+def attach_metadata(tree):
     classes = list(tree.glob('smali*/mov/film/TvRows$Api26.smali'))
     if len(classes) != 1:
         raise Incompatible('TvRows$Api26 class moved or missing')
@@ -75,36 +75,62 @@ def _attach_metadata(tree):
     return 2
 
 
-def attach_metadata(tree):
-    import re,xml.etree.ElementTree as ET
-    count=_attach_metadata(tree)
-    values={el.get('name'):el.text.strip() for file in (tree/'res/values').glob('*.xml') for el in ET.parse(file).getroot() if el.tag=='color' and el.text}
-    night=tree/'res/values-night/colors.xml'
-    if night.exists():values.update({el.get('name'):el.text.strip() for el in ET.parse(night).getroot() if el.tag=='color' and el.text})
-    def resolve(raw,seen=()):
-        if not raw.startswith('@color/'):return raw
-        name=raw[7:]
-        if name in seen or name not in values:raise RuntimeError('Unresolved or cyclic color: '+raw)
-        return resolve(values[name],seen+(name,))
-    changes=0
-    for file in (tree/'res').glob('drawable*/*.xml'):
-        before=file.read_text()
-        after=re.sub(r'@color/[a-zA-Z0-9_]+',lambda m:resolve(m[0]),before)
-        for key,value in {'transparent':'#00000000','white':'#ffffffff','black':'#ff000000'}.items():after=after.replace('@android:color/'+key,value)
-        if before!=after:file.write_text(after);changes+=1
-    print('Resolved base color aliases in',changes,'drawables',flush=True)
-    # 4.0 centralizes UI colors in mutable Palette fields; refresh those even on apply's early return.
-    file=tree/'smali/mov/film/Palette.smali';text=file.read_text();match=method(text,'apply(Z)V')
-    colors={'ACCENT':0xff8b5cf6,'ACCENT_HOT':0xffa855f7,'BACK':0xff0b0b10,'CARD':0xff14141c,'RAIL':0xff0f0f15,'TEXT':0xffe4e4e7,'TEXT_SOFT':0xffe4e4e7,'TEXT_DIM':0xffa1a1aa,'TEXT_MUTED':0xff8b8b96,'EDGE':0x558b5cf6,'EDGE_FADE':0x0d8b5cf6,'LIT':0xffe9d5ff,'SHADE':0xc00b0b10,'KNOB':0xffa1a1aa,'LINE':0x22a1a1aa}
-    hook=''
-    for field,color in colors.items():
-        assert re.search(r'^\.field public static '+field+r':I',text,re.M),field
-        signed=color if color<0x80000000 else color-0x100000000
-        value=('-0x%x' % -signed) if signed<0 else ('0x%x' % signed)
-        hook+='    const v0, '+value+' # AirHome semantic role\n    invoke-static {v0}, Lmov/film/DynamicTheme;->color(I)I\n    move-result v0\n    sput v0, Lmov/film/Palette;->'+field+':I\n'
-    body=match.group();assert body.count('    return-void')==2
-    file.write_text(text[:match.start()]+body.replace('    return-void',hook+'    return-void')+text[match.end():])
-    return count
+def resolve_drawable_colors(tree):
+    resources = tree / 'res'
+    files = sorted((resources / 'values').glob('*.xml'))
+    night = resources / 'values-night/colors.xml'
+    if night.exists():
+        files.append(night)
+    values = {el.get('name'): el.text.strip() for file in files
+              for el in ET.parse(file).findall('color') if el.text}
+
+    def resolve(raw, seen=()):
+        if not raw.startswith('@color/'):
+            return raw
+        name = raw[7:]
+        if name in seen or name not in values:
+            raise Incompatible('Unresolved or cyclic color: ' + raw)
+        return resolve(values[name], seen + (name,))
+
+    system = {'transparent': '#00000000', 'white': '#ffffffff', 'black': '#ff000000'}
+    for file in resources.glob('drawable*/*.xml'):
+        before = file.read_text()
+        after = re.sub(r'@color/[a-zA-Z0-9_]+', lambda m: resolve(m[0]), before)
+        for key, value in system.items():
+            after = after.replace('@android:color/' + key, value)
+        if before != after:
+            file.write_text(after)
+
+
+def hook_dynamic_palette(tree):
+    # Refresh the mutable palette even when apply() returns early.
+    path = tree / 'smali/mov/film/Palette.smali'
+    text = path.read_text()
+    match = method(text, 'apply(Z)V')
+    colors = {
+        'ACCENT': 0xff8b5cf6, 'ACCENT_HOT': 0xffa855f7, 'BACK': 0xff0b0b10,
+        'CARD': 0xff14141c, 'RAIL': 0xff0f0f15, 'TEXT': 0xffe4e4e7,
+        'TEXT_SOFT': 0xffe4e4e7, 'TEXT_DIM': 0xffa1a1aa, 'TEXT_MUTED': 0xff8b8b96,
+        'EDGE': 0x558b5cf6, 'EDGE_FADE': 0x0d8b5cf6, 'LIT': 0xffe9d5ff,
+        'SHADE': 0xc00b0b10, 'KNOB': 0xffa1a1aa, 'LINE': 0x22a1a1aa,
+        'NEON': 0xff7c3aed,
+    }
+    # 5.0 added separate colors for annotations and captions.
+    if '.field public static NOTE:I' in text:
+        colors.update(NOTE=0xffa1a1aa, NOTE_MUTED=0xff8b8b96, CAPTION=0xff8b8b96)
+    if match[0].count('    return-void') != 2:
+        raise Incompatible('Palette.apply exits changed')
+    hook = ''
+    for field, color in colors.items():
+        if not re.search(r'^\.field public static ' + field + r':I\b', text, re.M):
+            raise Incompatible('Missing palette field: ' + field)
+        signed = color if color < 0x80000000 else color - 0x100000000
+        hook += (f'    const v0, {signed:#x}\n'
+                 '    invoke-static {v0}, Lmov/film/DynamicTheme;->color(I)I\n'
+                 '    move-result v0\n'
+                 f'    sput v0, Lmov/film/Palette;->{field}:I\n')
+    body = match[0].replace('    return-void', hook + '    return-void')
+    path.write_text(text[:match.start()] + body + text[match.end():])
 
 
 def palette_map(palette):
@@ -117,6 +143,7 @@ def palette_map(palette):
         0xff8b5cf6: palette['accent'], 0xff7c3aed: palette['accent'],
         0xff5b2bb0: palette['accent'], 0xff7e3fb8: palette['accent'],
         0xffa855f7: palette['accent_hot'], 0xffe9d5ff: palette['accent_hot'],
+        0xffc4b5fd: palette['accent_hot'],
         0xff0b0b10: palette['back'], 0xff171029: palette['surface'],
         0xff14141c: palette['surface'], 0xff0f0f15: palette['surface'],
         0xffa1a1aa: palette['muted'], 0xff8b8b96: palette['muted'],
@@ -171,8 +198,16 @@ def remove_launch_flash(tree):
     end = body.index('    :cond_1', begin)
     splash = body[begin:end]
     callback = path.with_name('StartActivity$1.smali').read_text()
+    if 'const-wide/16 v1, 0x190' in splash:
+        delay_ms = 400
+    elif '->splashMs()I' in splash and 'int-to-long v1, v1' in splash:
+        timing = method(text, 'splashMs()I').group()
+        if '"animator_duration_scale"' not in timing or 'const v1, 0x448fc000' not in timing:
+            raise Incompatible('Startup logo timing changed')
+        delay_ms = 1150  # At the default system animation scale.
+    else:
+        raise Incompatible('Startup logo timing changed')
     if ('->splash()Landroid/view/View;' not in splash
-            or 'const-wide/16 v1, 0x190' not in splash
             or '->postDelayed(Ljava/lang/Runnable;J)Z' not in splash
             or 'const/4 v1, 0x0' not in method(callback, 'run()V').group()
             or '->access$000(Lmov/film/StartActivity;Z)V' not in callback):
@@ -214,7 +249,7 @@ def remove_launch_flash(tree):
     start.set(ANDROID + 'theme', '@style/AirHome.Start')
     manifest.write(tree / 'AndroidManifest.xml', encoding='utf-8', xml_declaration=True)
     path.write_text(text[:match.start()] + body + text[match.end():])
-    return 400
+    return delay_ms
 
 
 def apply_material(tree, palette, resources_only=False):
@@ -296,6 +331,48 @@ def apktool(java, env):
     return [java, '-jar', target]
 
 
+def prepare_profile(decoded):
+    splash_delay = remove_launch_flash(decoded)
+    manifest = ET.parse(decoded / 'AndroidManifest.xml')
+    if manifest.getroot().get('package') != 'mov.film':
+        raise Incompatible('Not film.mov')
+    stats = dict(metadata_return_sites=attach_metadata(decoded))
+    stats['startup_logo_delay_removed_ms'] = splash_delay
+    stats['fresh_backup_preserved'] = preserve_fresh_backup(decoded)
+    return stats
+
+
+def apply_theme(decoded, palette, build, java, env, command, *, phone=False,
+                static_theme=False, badges_only=False):
+    manifest = ET.parse(decoded / 'AndroidManifest.xml')
+    stats = {}
+    if not badges_only:
+        resolve_drawable_colors(decoded)
+        if not static_theme:
+            spec = importlib.util.spec_from_file_location('film_dynamic', ROOT / 'profile/dynamic.py')
+            dynamic = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(dynamic)
+            stats.update(dynamic.inject(decoded, palette, palette_map(palette), palette_roles(), build, java, env, command, run, Incompatible, phone=phone))
+            hook_dynamic_palette(decoded)
+            if not phone:
+                queries = manifest.find('queries')
+                if queries is None: queries = ET.SubElement(manifest.getroot(), 'queries')
+                ET.SubElement(queries, 'provider', {ANDROID + 'authorities': 'belowevolve.tvhome.theme'})
+        stats.update(apply_material(decoded, palette, resources_only=not static_theme))
+    if phone:
+        spec = importlib.util.spec_from_file_location('film_phone', ROOT / 'profile/phone.py')
+        phone_resources = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(phone_resources)
+        stats.update(phone_resources.resources(decoded))
+    application = manifest.find('application')
+    if application is None:
+        raise Incompatible('Application manifest missing')
+    ET.SubElement(application, 'meta-data', {ANDROID + 'name': 'belowevolve.airhome.patch', ANDROID + 'value': '1'})
+    ET.register_namespace('android', ANDROID[1:-1])
+    manifest.write(decoded / 'AndroidManifest.xml', encoding='utf-8', xml_declaration=True)
+    return stats
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('apk', type=Path, help='Original signed film.mov APK')
@@ -352,35 +429,9 @@ def main():
         decoded = work / 'decoded'
         print('Decode / validate original APK...', flush=True)
         run(command + ['d', '-f', '-o', decoded, source], env)
-        splash_delay = remove_launch_flash(decoded)
-        manifest = ET.parse(decoded / 'AndroidManifest.xml')
-        if manifest.getroot().get('package') != 'mov.film':
-            raise Incompatible('Not film.mov')
-        stats = dict(metadata_return_sites=attach_metadata(decoded))
-        stats['startup_logo_delay_removed_ms'] = splash_delay
-        stats['fresh_backup_preserved'] = preserve_fresh_backup(decoded)
-        if not args.badges_only:
-            if not args.static_theme:
-                spec = importlib.util.spec_from_file_location('film_dynamic', ROOT / 'profile/dynamic.py')
-                dynamic = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(dynamic)
-                stats.update(dynamic.inject(decoded, palette, palette_map(palette), palette_roles(), build, java, env, command, run, Incompatible, phone=args.phone_theme))
-                if not args.phone_theme:
-                    queries = manifest.find('queries')
-                    if queries is None: queries = ET.SubElement(manifest.getroot(), 'queries')
-                    ET.SubElement(queries, 'provider', {ANDROID + 'authorities': 'belowevolve.tvhome.theme'})
-            stats.update(apply_material(decoded, palette, resources_only=not args.static_theme))
-        if args.phone_theme:
-            spec = importlib.util.spec_from_file_location('film_phone', ROOT / 'profile/phone.py')
-            phone = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(phone)
-            stats.update(phone.resources(decoded))
-        application = manifest.find('application')
-        if application is None:
-            raise Incompatible('Application manifest missing')
-        ET.SubElement(application, 'meta-data', {ANDROID + 'name': 'belowevolve.airhome.patch', ANDROID + 'value': '1'})
-        ET.register_namespace('android', ANDROID[1:-1])
-        manifest.write(decoded / 'AndroidManifest.xml', encoding='utf-8', xml_declaration=True)
+        stats = dict(metadata_return_sites=attach_metadata(decoded)) if args.badges_only else prepare_profile(decoded)
+        stats.update(apply_theme(decoded, palette, build, java, env, command, phone=args.phone_theme,
+                                static_theme=args.static_theme, badges_only=args.badges_only))
         print('Build / align / sign / verify...', flush=True)
         unsigned, aligned = work / 'unsigned.apk', work / 'aligned.apk'
         run(command + ['b', '--aapt', build / 'aapt2', '-o', unsigned, decoded], env)

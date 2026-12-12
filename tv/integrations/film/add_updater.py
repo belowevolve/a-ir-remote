@@ -79,7 +79,8 @@ def hunks(before, after):
             # Large/ambiguous edits use a guarded class replacement.
             return [dict(before=before, after=after)]
         current = current.replace(h['before'], h['after'], 1)
-    assert current == after
+    if current != after:
+        raise ValueError('Update recipe does not reproduce the patched class')
     return result
 
 
@@ -87,8 +88,10 @@ def validate_film_key(keystore, alias, password_file):
     certificate = subprocess.check_output([str(JAVA / 'keytool'), '-exportcert',
         '-keystore', str(keystore.resolve()), '-alias', alias,
         '-storepass:file', str(password_file.resolve())])
-    if hashlib.sha256(certificate).hexdigest() in PROTECTED_SIGNERS:
-        raise ValueError('Refusing to embed an Air Remote / Air Home production key in film.mov')
+    fingerprint = hashlib.sha256(certificate).hexdigest()
+    if fingerprint in PROTECTED_SIGNERS:
+        raise ValueError('Use a dedicated film.mov key, separate from Air Remote and Air Home')
+    return fingerprint
 
 
 def main():
@@ -188,7 +191,7 @@ return-object v0
         assets = work / 'assets'; assets.mkdir(mode=0o700)
         run(helper + ['key', args.keystore.resolve(), assets, args.alias, args.ks_pass_file.resolve()])
         if hashlib.sha256((assets / 'signer.der').read_bytes()).hexdigest() in PROTECTED_SIGNERS:
-            raise ValueError('Refusing to embed an Air Remote / Air Home production key in film.mov')
+            raise ValueError('Use a dedicated film.mov key, separate from Air Remote and Air Home')
         unsigned = work / 'unsigned.apk'
         with zipfile.ZipFile(args.patched) as src, zipfile.ZipFile(unsigned, 'w', compression=zipfile.ZIP_DEFLATED) as out:
             for item in src.infolist():

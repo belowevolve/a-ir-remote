@@ -7,16 +7,29 @@ NS = "{http://schemas.android.com/apk/res/android}"
 
 def resources(tree):
     res = tree / "res"
-    foreground = "@mipmap/ic_launcher_fore"
-    if not list(res.glob("mipmap-*/ic_launcher_fore.png")):
-        raise RuntimeError("Original film icon foreground missing")
     drawable = res / "drawable"
-    (drawable / "film_icon_foreground.xml").write_text(
-        """<bitmap xmlns:android="http://schemas.android.com/apk/res/android" android:src="@mipmap/ic_launcher_fore" android:tint="@color/film_icon_foreground" android:gravity="fill"/>"""
-    )
-    (drawable / "film_icon_monochrome.xml").write_text(
-        """<bitmap xmlns:android="http://schemas.android.com/apk/res/android" android:src="@mipmap/ic_launcher_fore" android:tint="@android:color/white" android:gravity="fill"/>"""
-    )
+    foreground = "@drawable/film_icon_foreground"
+    monochrome = "@drawable/film_icon_monochrome"
+    ET.register_namespace("android", NS[1:-1])
+    if list(res.glob("mipmap-*/ic_launcher_fore.png")):
+        (drawable / "film_icon_foreground.xml").write_text(
+            """<bitmap xmlns:android="http://schemas.android.com/apk/res/android" android:src="@mipmap/ic_launcher_fore" android:tint="@color/film_icon_foreground" android:gravity="fill"/>"""
+        )
+        (drawable / "film_icon_monochrome.xml").write_text(
+            """<bitmap xmlns:android="http://schemas.android.com/apk/res/android" android:src="@mipmap/ic_launcher_fore" android:tint="@android:color/white" android:gravity="fill"/>"""
+        )
+    elif (drawable / "ic_launcher_mark.xml").is_file() and (drawable / "ic_launcher_mono.xml").is_file():
+        mark = ET.parse(drawable / "ic_launcher_mark.xml")
+        paths = mark.findall("path")
+        fills = {"#ffffffff": "@color/film_icon_foreground", "#ff6d3be0": "@color/film_icon_background"}
+        if mark.getroot().tag != "vector" or {p.get(NS + "fillColor") for p in paths} != fills.keys():
+            raise RuntimeError("Original film icon vector colors changed")
+        for path in paths:
+            path.set(NS + "fillColor", fills[path.get(NS + "fillColor")])
+        mark.write(drawable / "film_icon_foreground.xml", encoding="utf-8", xml_declaration=True)
+        monochrome = "@drawable/ic_launcher_mono"
+    else:
+        raise RuntimeError("Original film icon foreground missing")
     for qualifier, roles in {
         "values": {
             "film_icon_background": "#ff315318",
@@ -54,13 +67,12 @@ def resources(tree):
             icon, "background", {NS + "drawable": "@color/film_icon_background"}
         )
         ET.SubElement(
-            icon, "foreground", {NS + "drawable": "@drawable/film_icon_foreground"}
+            icon, "foreground", {NS + "drawable": foreground}
         )
         if qualifier.endswith("v33"):
             ET.SubElement(
-                icon, "monochrome", {NS + "drawable": "@drawable/film_icon_monochrome"}
+                icon, "monochrome", {NS + "drawable": monochrome}
             )
-        ET.register_namespace("android", NS[1:-1])
         ET.ElementTree(icon).write(
             folder / "ic_launcher.xml", encoding="utf-8", xml_declaration=True
         )

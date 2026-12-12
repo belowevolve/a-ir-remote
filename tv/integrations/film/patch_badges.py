@@ -53,6 +53,43 @@ def adapter_dex(apk):
     return found[0] if found else None
 
 
+def patch_tree(decoded):
+    film = decoded / "smali/mov/film"
+    path = film / "SourcePick.smali"
+    text = path.read_text()
+    signature = "corner(Landroid/content/Context;)Landroid/view/ViewGroup;"
+    match = re.search(r"(?ms)^\.method public static " + re.escape(signature) + r"\n.*?^\.end method", text)
+    if not match or "badgeFixed" not in match[0] or "Landroid/widget/TextView;" not in match[0]:
+        raise ValueError("Unsupported poster badge layout")
+    for cls, method in [("Type", "badgeFixed(Landroid/widget/TextView;)V"), ("DynamicTheme", "color(I)I")]:
+        if method not in (film / (cls + ".smali")).read_text():
+            raise ValueError("Required film.mov typography/palette adapter missing")
+    path.write_text(text[:match.start()] + ".method public static " + signature + "\n    .locals 1\n    invoke-static {p0}, Lmov/film/PosterBadgeStyle;->create(Landroid/content/Context;)Landroid/view/ViewGroup;\n    move-result-object v0\n    return-object v0\n.end method" + text[match.end():])
+
+
+def compile_adapter(work, build, java, android, env):
+    classes, dex = work / "classes", work / "dex"
+    classes.mkdir(); dex.mkdir()
+    stubs = {
+        "Type": "static void badgeFixed(android.widget.TextView v) {}",
+        "DynamicTheme": "static int color(int c) { return c; }",
+    }
+    stub_sources = []
+    for name, body in stubs.items():
+        stub = work / (name + ".java")
+        stub.write_text("package mov.film; final class " + name + " { " + body + " }")
+        stub_sources.append(stub)
+    spec = ROOT.parents[2] / "shared/src/main/java/belowevolve/shared/design/PosterBadgeSpec.java"
+    run([java.with_name("javac"), "--release", "8", "-cp", android, "-d", classes, spec, ROOT / "PosterBadgeStyle.java", *stub_sources], env)
+    stubjar = work / "stubs.jar"
+    excluded = {"mov/film/" + name + ".class" for name in stubs}
+    with zipfile.ZipFile(stubjar, "w") as z:
+        for name in excluded: z.write(classes / name, name)
+    program = [p for p in classes.rglob("*.class") if p.relative_to(classes).as_posix() not in excluded]
+    run([build / "d8", "--min-api", "24", "--lib", android, "--classpath", stubjar, "--output", dex, *program], env)
+    return dex / "classes.dex"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apk", type=Path)
@@ -80,37 +117,8 @@ def main():
             if apktool is None:
                 raise ValueError("An unpatched APK requires --apktool")
             run(apktool + ["d", "--no-res", "-o", decoded, source], env)
-            film = decoded / "smali/mov/film"
-            path = film / "SourcePick.smali"
-            text = path.read_text()
-            signature = "corner(Landroid/content/Context;)Landroid/view/ViewGroup;"
-            match = re.search(r"(?ms)^\.method public static " + re.escape(signature) + r"\n.*?^\.end method", text)
-            if not match or "badgeFixed" not in match[0] or "Landroid/widget/TextView;" not in match[0]:
-                raise ValueError("Unsupported poster badge layout")
-            for cls, method in [("Type", "badgeFixed(Landroid/widget/TextView;)V"), ("DynamicTheme", "color(I)I")]:
-                if method not in (film / (cls + ".smali")).read_text():
-                    raise ValueError("Required film.mov typography/palette adapter missing")
-            path.write_text(text[:match.start()] + ".method public static " + signature + "\n    .locals 1\n    invoke-static {p0}, Lmov/film/PosterBadgeStyle;->create(Landroid/content/Context;)Landroid/view/ViewGroup;\n    move-result-object v0\n    return-object v0\n.end method" + text[match.end():])
-        classes, dex = work / "classes", work / "dex"
-        classes.mkdir(); dex.mkdir()
-        stubs = {
-            "Type": "static void badgeFixed(android.widget.TextView v) {}",
-            "DynamicTheme": "static int color(int c) { return c; }",
-        }
-        stub_sources = []
-        for name, body in stubs.items():
-            stub = work / (name + ".java")
-            stub.write_text("package mov.film; final class " + name + " { " + body + " }")
-            stub_sources.append(stub)
-        spec = ROOT.parents[2] / "shared/src/main/java/belowevolve/shared/design/PosterBadgeSpec.java"
-        run([args.java_home / "bin/javac", "--release", "8", "-cp", android, "-d", classes, spec, ROOT / "PosterBadgeStyle.java", *stub_sources], env)
-        stubjar = work / "stubs.jar"
-        excluded = {"mov/film/" + name + ".class" for name in stubs}
-        with zipfile.ZipFile(stubjar, "w") as z:
-            for name in excluded: z.write(classes / name, name)
-        program = [p for p in classes.rglob("*.class") if p.relative_to(classes).as_posix() not in excluded]
-        run([build / "d8", "--min-api", "24", "--lib", android, "--classpath", stubjar, "--output", dex, *program], env)
-        replacement = (dex / "classes.dex").read_bytes()
+            patch_tree(decoded)
+        replacement = compile_adapter(work, build, java, android, env).read_bytes()
         if adapter is not None:
             with zipfile.ZipFile(source) as old:
                 if dex_classes(replacement) != dex_classes(old.read(adapter)):

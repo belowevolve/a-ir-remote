@@ -22,7 +22,7 @@ def helper(value):
     return value.startswith(PREFIXES)
 
 
-def patch(text):
+def patch(text, *, record_recipe=True):
     original = text
     if BRIDGE not in text:
         def hook(match):
@@ -39,7 +39,19 @@ def patch(text):
             return match.group(0) + '\ninvoke-static/range {' + owner + ' .. ' + owner + '}, ' + BRIDGE + '->sync(Landroid/app/Activity;)V'
         text, count = re.subn(r'iput-object \w+, (\w+), Lmov/film/PlayerActivity;->player:Landroidx/media3/exoplayer/ExoPlayer;', assigned, text)
         if count < 1: raise ValueError('Player ownership field changed')
-    return text, hunks(normalized(original), normalized(text))
+    return text, hunks(normalized(original), normalized(text)) if record_recipe else []
+
+
+def compile_bridge(work, build, java, android):
+    def run(*argv):
+        subprocess.run([str(x) for x in argv], check=True)
+
+    classes = work / 'classes'; classes.mkdir()
+    run(java.with_name('javac'), '--release', '8', '-cp', android, '-d', classes, ROOT / 'FilmMediaSession.java')
+    run(java.with_name('jar'), 'cf', work / 'bridge.jar', '-C', classes, '.')
+    bridge = work / 'bridge'; bridge.mkdir()
+    run(build / 'd8', '--min-api', '24', '--lib', android, '--output', bridge, work / 'bridge.jar')
+    return bridge / 'classes.dex'
 
 
 def main():
@@ -60,12 +72,8 @@ def main():
         work = Path(tmp)
         run('javac', '-cp', cp, '-d', work, ROOT / 'FilmDexClass.java')
         java = ['java', '-cp', str(work) + ':' + cp, 'FilmDexClass']
-        classes = work / 'classes'; classes.mkdir()
-        run('javac', '--release', '8', '-cp', android, '-d', classes, ROOT / 'FilmMediaSession.java')
-        run('jar', 'cf', work / 'bridge.jar', '-C', classes, '.')
-        bridge = work / 'bridge'; bridge.mkdir()
-        run(build / 'd8', '--min-api', '24', '--lib', android, '--output', bridge, work / 'bridge.jar')
-        run('java', '-cp', cp, 'org.jf.baksmali.Main', 'disassemble', bridge / 'classes.dex', '-o', work / 'bridge-smali')
+        bridge_dex = compile_bridge(work, build, Path('java'), android)
+        run('java', '-cp', cp, 'org.jf.baksmali.Main', 'disassemble', bridge_dex, '-o', work / 'bridge-smali')
         with zipfile.ZipFile(args.apk) as source:
             dex_names = [n for n in source.namelist() if re.fullmatch(r'classes\d*\.dex', n)]
             types = {name: dex_classes(source.read(name)) for name in dex_names}
@@ -112,7 +120,7 @@ def main():
                     if signature_entry(item.filename) or item.filename == destination: continue
                     data = replacements.get(item.filename, recipe if item.filename == recipe_name and recipe is not None else source.read(item))
                     out.writestr(item, data)
-                out.write(bridge / 'classes.dex', destination)
+                out.write(bridge_dex, destination)
         run(build / 'zipalign', '-P', '16', '-f', '4', work / 'unsigned.apk', work / 'aligned.apk')
         args.output.parent.mkdir(parents=True, exist_ok=True)
         run(build / 'apksigner', 'sign', '--ks', args.keystore, '--ks-key-alias', args.alias, '--ks-pass', 'file:' + str(args.ks_pass_file), '--out', args.output, work / 'aligned.apk')

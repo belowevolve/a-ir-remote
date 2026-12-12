@@ -163,10 +163,19 @@ def inject(
             children = []
             insets = []
             for item in el:
-                a = attrs(item, ["left", "top", "right", "bottom", "gravity", "height", "width"])
-                if item.tag != "item" or len(item) != 1:
+                a = attrs(item, ["left", "top", "right", "bottom", "gravity", "height", "width", "drawable"])
+                if item.tag != "item":
                     raise incompatible("Layer changed")
-                children.append(node(item[0]) + "(r)")
+                reference = a.pop("drawable", None)
+                if reference is None and len(item) == 1:
+                    children.append(node(item[0]) + "(r)")
+                elif reference and reference.startswith("@drawable/") and len(item) == 0:
+                    resource_id = resource_ids.get(reference.removeprefix("@drawable/"))
+                    if resource_id is None:
+                        raise incompatible("Unknown layer drawable: " + reference)
+                    children.append("DynamicTheme.drawable(r," + integer(resource_id) + ")")
+                else:
+                    raise incompatible("Layer changed")
                 insets.append(a)
             lines = [
                 "LayerDrawable d = new LayerDrawable(new Drawable[]{"
@@ -227,19 +236,34 @@ def inject(
         drawable = ET.fromstring(text)
         if drawable.tag == "vector":
             colors = set(re.findall(r"#[\da-fA-F]{8}\b", text))
-            if colors != {"#ffa855f7"}:
-                raise incompatible("New multicolor themed vector requires review")
+            resource_id = integer(resource_ids[path.stem])
+            if path.stem == "mark" and colors == {"#ff8b5cf6", "#ffffffff"}:
+                # Retain the vector's paint order and tint only the badge behind .mov.
+                if [child.tag for child in drawable] != ["path"] * 3 or [
+                    child.get(NS + "fillColor") for child in drawable
+                ] != ["#ffffffff", "#ff8b5cf6", "#ffffffff"]:
+                    raise incompatible("Wordmark path layout changed")
+                layers = ET.Element("layer-list")
+                for child in drawable:
+                    item = ET.SubElement(layers, "item")
+                    ET.SubElement(item, "vector", drawable.attrib).append(child)
+                ET.register_namespace("android", NS[1:-1])
+                ET.ElementTree(layers).write(path, encoding="utf-8", xml_declaration=True)
+                factory = (
+                    "LayerDrawable d=(LayerDrawable)r.getDrawable(" + resource_id + ",null).mutate();"
+                    "d.getDrawable(1).setTint(DynamicTheme.color(0xff8b5cf6));return d;"
+                )
+            else:
+                if len(colors) != 1 or not all(int(value[1:], 16) in mapping for value in colors):
+                    raise incompatible("Themed vector requires review: " + path.name)
+                tint = integer(int(next(iter(colors))[1:], 16))
+                factory = ("Drawable d=r.getDrawable(" + resource_id + ",null).mutate();"
+                           "d.setTint(DynamicTheme.color(" + tint + "));return d;")
             serial += 1
             name = "d" + str(serial)
-            methods.append(
-                "private static Drawable "
-                + name
-                + "(Resources r) {Drawable d=r.getDrawable("
-                + integer(resource_ids[path.stem])
-                + ",null).mutate();d.setTint(DynamicTheme.color(0xffa855f7));return d;}"
-            )
+            methods.append("private static Drawable " + name + "(Resources r) {" + factory + "}")
             generated.append(
-                "case " + integer(resource_ids[path.stem]) + ": return " + name + "(r);"
+                "case " + resource_id + ": return " + name + "(r);"
             )
             continue
         generated.append(
@@ -281,14 +305,15 @@ def inject(
     source = (
         "return PhonePalette.read(context);"
         if phone
-        else 'return context.getContentResolver().call(Uri.parse("content://belowevolve.tvhome.theme"), "palette", null, null);'
+        else 'return context.getContentResolver().call(THEME_URI, "palette", null, null);'
     )
-    template = template.replace("PALETTE_SOURCE", source)
+    template = template.replace("PALETTE_SOURCE", source).replace("AIR_HOME_OBSERVER", "false" if phone else "true")
     # Add runtime hooks only to known, original palette constants.
     constants = 0
     backgrounds = 0
     activities = 0
     progress_widgets = 0
+    player_color_bindings = {}
     for path in tree.glob("smali*/mov/film/**/*.smali"):
         text = path.read_text()
 
@@ -315,6 +340,45 @@ def inject(
             text,
             flags=re.M,
         )
+        if not phone and path.name in ("PlayerActivity.smali", "SourcePick.smali", "Sheet.smali"):
+            setters = {
+                ("android/widget/TextView", "setTextColor"),
+                ("android/widget/ImageView", "setColorFilter"),
+                ("android/view/View", "setBackgroundColor"),
+            }
+
+            def bind_color(match):
+                field, view, owner, setter = match.group("field", "view", "owner", "setter")
+                if (owner, setter) not in setters:
+                    return match[0]
+                name = setter + "_" + field
+                player_color_bindings[name] = (owner.rsplit("/", 1)[-1], setter, field)
+                return (match["load"] + "    invoke-static/range {" + view + " .. " + view
+                        + "}, Lmov/film/DynamicTheme;->" + name + "(L" + owner + ";)V")
+
+            # Keep the load intact: some routines use the same local after painting the view.
+            text = re.sub(
+                r"^(?P<load>    sget (?P<color>[vp]\d+), Lmov/film/Palette;->(?P<field>[A-Z_]+):I\n\n)"
+                r"    invoke-virtual \{(?P<view>[vp]\d+), (?P=color)\}, L(?P<owner>[^;]+);->(?P<setter>\w+)\(I\)V$",
+                bind_color, text, flags=re.M,
+            )
+            if path.name == "PlayerActivity.smali":
+                text = re.sub(
+                    r"^    invoke-direct \{([vp]\d+), [^\n]+ Lmov/film/Bar;-><init>[^\n]+$",
+                    lambda m: m[0] + "\n    invoke-static {" + m[1]
+                    + "}, Lmov/film/DynamicTheme;->redrawOnPalette(Landroid/view/View;)V",
+                    text, flags=re.M,
+                )
+                # The aspect-ratio icon has a stateful tint maintained by the player's sync().
+                text = re.sub(
+                    r"(^    iget-object (?P<tint>[vp]\d+), [vp]\d+, Lmov/film/PlayerActivity;->shapeLit:"
+                    r"Landroid/content/res/ColorStateList;\n\n    :goto_\w+\n)"
+                    r"    invoke-virtual (\{[vp]\d+, (?P=tint)\}), Landroid/widget/ImageView;->setImageTintList"
+                    r"\(Landroid/content/res/ColorStateList;\)V$",
+                    lambda m: m[1] + "    invoke-static " + m[3] + ", Lmov/film/DynamicTheme;->playerShapeTint"
+                    + "(Landroid/widget/ImageView;Landroid/content/res/ColorStateList;)V",
+                    text, flags=re.M,
+                )
         text = re.sub(
             r"^    sget-object (\w+), Lmov/film/PlayerActivity;->SHAPE_LIT:Landroid/content/res/ColorStateList;$",
             lambda m: (
@@ -455,7 +519,16 @@ def inject(
     print("Dynamic progress widgets:", progress_widgets, flush=True)
     work = tree.parent / "theme-helper"
     work.mkdir()
-    (work / "DynamicTheme.java").write_text(template)
+    bindings = []
+    for name, (owner, setter, field) in sorted(player_color_bindings.items()):
+        if owner == "TextView":
+            style = f"playerText(view, () -> Palette.{field});"
+        else:
+            style = (f"if (isPlayer(view.getContext())) playerStyle(view, "
+                     f"target -> (({owner}) target).{setter}(Palette.{field})); "
+                     f"else view.{setter}(Palette.{field});")
+        bindings.append(f"public static void {name}({owner} view) {{ {style} }}")
+    (work / "DynamicTheme.java").write_text(template.replace("PLAYER_COLOR_BINDINGS", "\n  ".join(bindings)))
     (work / "DynamicDrawables.java").write_text(
         "package mov.film; import android.content.res.Resources; import android.graphics.drawable.*; final class DynamicDrawables { static Drawable create(Resources r,int id) {switch(id){"
         + "".join(generated)
@@ -480,6 +553,10 @@ def inject(
         phone_source.append(path)
     classes = work / "classes"
     classes.mkdir()
+    palette_stub = work / "Palette.java"
+    palette_fields = " ".join(f"static int {field};" for field in sorted({b[2] for b in player_color_bindings.values()}))
+    palette_stub.write_text("package mov.film; final class Palette { " + palette_fields
+                            + " static native void apply(boolean light); }")
     dex = work / "dex"
     dex.mkdir()
     run(
@@ -495,10 +572,13 @@ def inject(
             classes,
             work / "DynamicTheme.java",
             work / "DynamicDrawables.java",
+            palette_stub,
             *phone_source,
         ],
         env,
     )
+    # Compile against the signature above and resolve it to the APK's own Palette at runtime.
+    (classes / "mov/film/Palette.class").unlink()
     run(
         [
             build / "d8",

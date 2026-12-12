@@ -18,9 +18,19 @@ from add_updater import normalized, hunks
 
 ROOT = Path(__file__).resolve().parent
 TYPE = 'Lmov/film/PlayerActivity;'
+PLAYER_LOAD = r'iget-object (?P<player>v\d+), p0, ' + TYPE + r'->player:Landroidx/media3/exoplayer/ExoPlayer;'
+PAUSE_GUARD = re.compile(
+    r'(?P<null_guard>' + PLAYER_LOAD + r'\s+if-eqz (?P=player), (?P<done>:\w+)\s+)'
+    r'iget-boolean (?P<prepared>v\d+), p0, ' + TYPE + r'->prepared:Z\s+'
+    r'if-eqz (?P=prepared), (?P=done)\s+'
+    r'invoke-interface \{(?P=player)\}, Landroidx/media3/common/Player;->isPlaying\(\)Z\s+'
+    r'move-result (?P=player)\s+if-eqz (?P=player), (?P=done)\s+'
+    r'iget-object (?P=player), p0, ' + TYPE + r'->player:Landroidx/media3/exoplayer/ExoPlayer;\s+'
+    r'(?=invoke-interface \{(?P=player)\}, Landroidx/media3/common/Player;->pause\(\)V)'
+)
 
 
-def patch(text):
+def patch(text, *, record_recipe=True):
     if 'airStopped' in text:
         raise ValueError('Player lifecycle patch is already present')
     original = text
@@ -29,12 +39,12 @@ def patch(text):
         body = match.group(0)
         method = match.group(1)
         anchor = 'invoke-super {p0}, Landroid/app/Activity;->' + method + '()V'
-        assert body.count(anchor) == 1
+        if body.count(anchor) != 1:
+            raise ValueError('Lifecycle superclass call changed: ' + method)
         value = '0x1' if method == 'onStop' else '0x0'
         body = body.replace(anchor, anchor + '\nconst/4 v0, ' + value + '\niput-boolean v0, p0, ' + TYPE + '->airStopped:Z', 1)
         if method == 'onStop':
-            guard = re.compile(r'iget-boolean v1, p0, Lmov/film/PlayerActivity;->prepared:Z\s+if-eqz v1, (:\w+)\s+invoke-interface \{v0\}, Landroidx/media3/common/Player;->isPlaying\(\)Z\s+move-result v0\s+if-eqz v0, \1\s+iget-object v0, p0, Lmov/film/PlayerActivity;->player:Landroidx/media3/exoplayer/ExoPlayer;')
-            body, count = guard.subn('', body)
+            body, count = PAUSE_GUARD.subn(r'\g<null_guard>', body)
             if count != 1: raise ValueError('Upstream buffering pause guard changed')
         return body
     text, count = re.subn(r'(?ms)^\.method protected (onStart|onStop)\(\)V\n.*?^\.end method', lifecycle, text)
@@ -50,6 +60,8 @@ def patch(text):
         return body
     text = re.sub(r'(?ms)^\.method .*?^\.end method', play_calls, text)
     expected = {'castOff(Ljava/lang/String;)V': 1, 'start()V': 1, 'toggle()V': 1}
+    if '.method airSubtitlePlayback(Z)V' in original:
+        expected['airSubtitlePlayback(Z)V'] = 1
     # 4.1 adds local playback fallbacks when handing off to an external player.
     external = {'outReady()V': 1, 'outResume()V': 1,
                 'outStart(Ljava/lang/String;)V': 2, 'onResume()V': 1}
@@ -69,7 +81,7 @@ def patch(text):
     return-void
 .end method
 '''
-    return text, hunks(normalized(original), normalized(text))
+    return text, hunks(normalized(original), normalized(text)) if record_recipe else []
 
 
 def main():

@@ -31,7 +31,7 @@ def method(text, name, transform):
     return text[:m.start()] + transform(m.group()) + text[m.end():]
 
 
-def player_patch(text):
+def player_patch(text, *, record_recipe=True):
     if 'airStopped' not in text or 'airVideoParameters' in text:
         raise ValueError('Expected the buffering lifecycle guard, without the video lifecycle patch')
     original = text
@@ -54,18 +54,18 @@ def player_patch(text):
 
     text = method(method(text, 'onStart', start), 'onStop', stop)
     text += '\n' + (ROOT / 'video_lifecycle.smali').read_text().replace('@TYPE@', PLAYER)
-    return text, hunks(normalized(original), normalized(text))
+    return text, hunks(normalized(original), normalized(text)) if record_recipe else []
 
 
-def renderer_patch(text):
+def renderer_patch(text, *, record_recipe=True):
     original = text
 
     def disable(body):
         anchor = '    invoke-super {p0}, Landroidx/media3/exoplayer/mediacodec/MediaCodecRenderer;->onDisabled()V'
         if body.count(anchor) != 1 or 'air_release_done' in body:
             raise ValueError('Unexpected renderer lifecycle')
-        registers = re.search(r'\.registers (\d+)', body)
-        if not registers or int(registers[1]) < 2:
+        registers = re.search(r'\.(registers|locals) (\d+)', body)
+        if not registers or int(registers[2]) <= (1 if registers[1] == 'registers' else 0):
             raise ValueError('No renderer scratch register')
         return body.replace(anchor, anchor + '''
 
@@ -76,7 +76,23 @@ def renderer_patch(text):
     :air_release_done''')
 
     text = method(text, 'onDisabled', disable)
-    return text, hunks(normalized(original), normalized(text))
+    return text, hunks(normalized(original), normalized(text)) if record_recipe else []
+
+
+def compile_callback(work, build, java, android):
+    def run(*args):
+        subprocess.run([str(a) for a in args], check=True)
+
+    callback_classes = work / 'callback-classes'
+    callback_dex = work / 'callback-dex'
+    callback_classes.mkdir()
+    callback_dex.mkdir()
+    run(java.with_name('javac'), '--release', '8', '-cp', android, '-d', callback_classes, ROOT / 'SurfaceRestore.java')
+    run(build / 'd8', '--min-api', '28', '--output', callback_dex, *sorted(callback_classes.rglob('*.class')))
+    callback = callback_dex / 'classes.dex'
+    if set(dex_classes(callback.read_bytes())) != {CALLBACK}:
+        raise ValueError('Unexpected callback classes')
+    return callback
 
 
 def main():
@@ -127,15 +143,7 @@ def main():
             replacements[name] = merged.read_bytes()
             deltas.append((relative, delta))
 
-        callback_classes = work / 'callback-classes'
-        callback_dex = work / 'callback-dex'
-        callback_classes.mkdir()
-        callback_dex.mkdir()
-        run('javac', '--release', '8', '-cp', sdk / 'platforms/android-35/android.jar', '-d', callback_classes, ROOT / 'SurfaceRestore.java')
-        run(build / 'd8', '--min-api', '28', '--output', callback_dex, *sorted(callback_classes.rglob('*.class')))
-        callback = callback_dex / 'classes.dex'
-        if set(dex_classes(callback.read_bytes())) != {CALLBACK}:
-            raise ValueError('Unexpected callback classes')
+        callback = compile_callback(work, build, Path('java'), sdk / 'platforms/android-35/android.jar')
         callback_smali = work / 'callback-smali'
         run(*java, 'decode', callback, callback_smali, CALLBACK)
         added_path = CALLBACK[1:-1] + '.smali'
