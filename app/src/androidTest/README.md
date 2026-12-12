@@ -12,7 +12,7 @@ adb -s PHONE shell am instrument -w -r -e modalFixture true \
 
 `ModalRegressionRunner` проверяет окна и подключения. Режимы задаются аргументами:
 
-- `microphoneWithoutCompanion=true` — общий экран ПК/микрофона и закрытие вложенных окон.
+- `microphoneWithoutCompanion=true` — общий экран ПК/микрофона и закрытие вложенных окон. С добавлением `companionFailure=true` на эмуляторе проверяет повторную попытку и сохранение старой пары при недоступном ПК. Порт 65333 на хосте должен быть свободен.
 - `tvPairingFixture=true` — PIN-сопряжение с тестовым TLS-сервером из `fixtures/`; адрес и DNS-SD-имя задаются `tvFixtureHost` и `tvFixtureName`.
 - `bluetoothProgress=true` — лоадер на существующей Bluetooth-паре, выбранной через `bluetoothName`.
 - `microphoneSettings=true` — переключатели волны и анимации иконки.

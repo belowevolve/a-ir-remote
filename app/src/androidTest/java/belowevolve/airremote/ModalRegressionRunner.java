@@ -670,8 +670,27 @@ public final class ModalRegressionRunner extends Instrumentation {
         require(getTargetContext().getSharedPreferences("companion", 0).edit().putString("endpoint", dummy).commit(), "saved_endpoint_fixture_failed");
         launch(); click(await("Микрофон")); await("Подключить ПК"); tapMainContent();
         await("Bluetooth · клавиатура и мышь"); await("Подключить компаньон");
-        click(await("Закрыть")); assertFlowClosed();
         events.add("saved_companion_does_not_bypass_bluetooth_picker: PASS");
+        if ("true".equals(args.getString("companionFailure"))) {
+            phase = "failed_companion_keeps_pairing";
+            click(await("Подключить компаньон")); click(await("Ввести код"));
+            Bundle code = new Bundle();
+            // The emulator host has no listener on this fixture port.
+            code.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                    dummy.replace("192.168.31.126", "10.0.2.2"));
+            require(editable(root()).performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, code), "fixture_code_rejected");
+            click(await("Подключить"));
+            await("Повторить"); await("10.0.2.2");
+            click(await("Повторить")); await("Повторить");
+            require(dummy.equals(getTargetContext().getSharedPreferences("companion", 0).getString("endpoint", "")),
+                    "failed_attempt_replaced_saved_pc");
+            click(await("Изменить код")); await("Ввести код");
+            click(await("Сканировать QR")); await("Ввести код");
+            pressBack(); assertFlowClosed();
+            events.add(phase + ": PASS");
+        } else {
+            click(await("Закрыть")); assertFlowClosed();
+        }
     }
     private void tapMainContent() {
         require(root() != null && dialogWindowCount() == 0, "own_main_screen_required");
