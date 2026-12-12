@@ -2,7 +2,7 @@ name: Release
 
 on:
   push:
-    branches: [master]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   version:
-    if: github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       android: ${{ steps.version.outputs.android }}
@@ -205,7 +205,7 @@ jobs:
 
           Обычная сборка — без фонового Эйра; Voice — с локальными голосовыми командами. Микрофон для ПК и голосовой поиск ТВ есть в обеих. APK поддерживают ARM32 и ARM64.
 
-          [Установка Air Home](https://github.com/$GH_REPO/blob/master/tv/README.md#установка-на-телевизор) · [Подключение и описание](https://github.com/$GH_REPO#readme) · [Микрофон](https://github.com/$GH_REPO/blob/master/docs/microphone.md)
+          [Установка Air Home](https://github.com/$GH_REPO/blob/main/tv/README.md#установка-на-телевизор) · [Подключение и описание](https://github.com/$GH_REPO#readme) · [Микрофон](https://github.com/$GH_REPO/blob/main/docs/microphone.md)
           EOF
           if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
             if [ "$draft" != true ]; then

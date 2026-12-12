@@ -126,7 +126,7 @@ internal fun VoiceControlDialog(hasTv: Boolean, onDismiss: () -> Unit) {
                         }
                         if (!airHome) DialogActionRow("Гайд по установке") {
                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW,
-                                Uri.parse("https://github.com/belowevolve/a-ir-remote/blob/master/tv/README.md"))) }
+                                Uri.parse("https://github.com/belowevolve/a-ir-remote/blob/main/tv/README.md"))) }
                         }
                         else {
                             VoiceCommandRow(Icons.Rounded.Movie, "фильм", "Открыть film.mov")

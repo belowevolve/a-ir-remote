@@ -39,9 +39,9 @@ Secrets GitHub Actions:
 - `ANDROID_SIGNING_KEY_BASE64`, `ANDROID_SIGNING_PASSWORD` — Air Remote;
 - `TV_SIGNING_KEY_BASE64`, `TV_SIGNING_PASSWORD` — Air Home.
 
-Релиз разрешён из `master`. Проверки pull request не получают ключей.
+Релиз разрешён из `main`. Проверки pull request не получают ключей.
 Actions закреплены на commit SHA; скачиваемые Gradle, русская модель и
-Apktool проверяются по закреплённым SHA-256. Защита `master` и права записи
+Apktool проверяются по закреплённым SHA-256. Защита `main` и права записи
 в репозиторий настраиваются отдельно: сам workflow не защищает от человека,
 которому разрешено изменять его код.
 

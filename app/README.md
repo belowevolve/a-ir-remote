@@ -56,7 +56,7 @@ Release подписывается `.signing/release.p12`, пароль чита
 
 ## Публикация
 
-Увеличьте `versionCode` и `versionName`. После push в `master` workflow `Release` проверяет обе сборки и публикует `Air-Remote.apk`, `Air-Remote-Voice.apk`, `Air-Home.apk`, `Air-Companion-Setup.exe` и SHA-256. Уже опубликованная версия повторно не создаётся.
+Увеличьте `versionCode` и `versionName`. После push в `main` workflow `Release` проверяет обе сборки и публикует `Air-Remote.apk`, `Air-Remote-Voice.apk`, `Air-Home.apk`, `Air-Companion-Setup.exe` и SHA-256. Уже опубликованная версия повторно не создаётся.
 
 Скрипт `scripts/release_metadata.py` требует Python 3.11+. GitHub Actions использует secrets `ANDROID_SIGNING_KEY_BASE64` и `ANDROID_SIGNING_PASSWORD`, а для Air Home — отдельные `TV_SIGNING_KEY_BASE64` и `TV_SIGNING_PASSWORD`. Gradle собирает без ключей (`-PunsignedRelease=true`); отдельный job без checkout и Gradle подписывает APK, сверяет отпечатки сертификатов и удаляет временные ключи. Сборки из pull request секретов подписи не получают. Варианты пульта имеют одинаковую версию; Obtainium должен фильтровать файл по имени.
 
