@@ -67,33 +67,28 @@ internal class DisplayCadenceRecovery(private val activity: Activity) {
             return
         }
         val generation = epoch
-        val intervals = ArrayList<Long>(32)
-        val arrivals = ArrayList<Long>(32)
+        val intervals = LongArray(DisplayCadence.SAMPLE_SIZE)
+        var count = 0
         var previousFrame = 0L
-        var previousArrival = 0L
         val callback = object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNanos: Long) {
                 if (!active || epoch != generation) return
-                val now = System.nanoTime()
-                if (previousFrame != 0L) {
-                    intervals += frameTimeNanos - previousFrame
-                    arrivals += now - previousArrival
-                }
+                if (previousFrame != 0L) intervals[count++] = frameTimeNanos - previousFrame
                 previousFrame = frameTimeNanos
-                previousArrival = now
-                if (intervals.size < 32) {
+                if (count < intervals.size) {
                     choreographer.postFrameCallback(this)
                     return
                 }
                 sample = null
-                val median = intervals.sorted()[16]
-                val matching = intervals.count { it in 18_000_000L..22_000_000L || it in 38_000_000L..42_000_000L }
-                val steady50 = median in 18_000_000L..22_000_000L &&
-                    matching >= 16
-                Log.i(TAG, "sample_ns=$median arrival_ns=${arrivals.sorted()[16]} matching=$matching steady50=$steady50")
-                if (steady50 && !attempted) recover()
-                else if (!attempted && median in 18_000_000L..22_000_000L && ++sampleTries < 3)
-                    main.postDelayed(begin, 250)
+                val cadence = DisplayCadence.classify(intervals)
+                intervals.sort()
+                Log.i(TAG, "sample_ns=${intervals[count / 2]} cadence=$cadence")
+                if (attempted || !activity.window.decorView.hasWindowFocus() || !enabled(activity)) return
+                when (cadence) {
+                    DisplayCadence.RETAINED -> recover()
+                    DisplayCadence.RECHECK -> if (++sampleTries < 3) main.postDelayed(begin, 250)
+                    DisplayCadence.NORMAL -> Unit
+                }
             }
         }
         sample = callback

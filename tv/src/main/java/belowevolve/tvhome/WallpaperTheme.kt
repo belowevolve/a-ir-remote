@@ -31,6 +31,7 @@ private constructor(val seed: Int, val colors: IntArray, val imageKey: String = 
     val e: SharedPreferences.Editor = p.edit().putString("image", key).putInt("seed", seed)
     for (i: Int in colors.indices) e.putInt("color_" + i, colors[i])
     e.apply()
+    c.contentResolver.notifyChange(ThemeProvider.PALETTE_URI, null, 0)
     android.util.Log.i(
       "AirHome",
       ("THEME image=" +

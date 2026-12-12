@@ -10,6 +10,10 @@ import android.os.Process
 
 /** Public read-only colors; button bindings remain restricted to film.mov. */
 class ThemeProvider : ContentProvider() {
+    companion object {
+        internal val PALETTE_URI = Uri.parse("content://belowevolve.tvhome.theme/palette")
+    }
+
     override fun onCreate() = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {

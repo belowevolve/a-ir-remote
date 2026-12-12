@@ -12,8 +12,8 @@ android {
         applicationId = "belowevolve.tvhome"
         minSdk = 28
         targetSdk = 34
-        versionCode = 66
-        versionName = "0.54.8"
+        versionCode = 67
+        versionName = "0.54.9"
         testInstrumentationRunner = "belowevolve.tvhome.LauncherRegressionRunner"
     }
 
