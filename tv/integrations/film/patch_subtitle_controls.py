@@ -129,7 +129,9 @@ def speech_windows(tree):
     # Eight shorter samples keep early/late agreement checks within the TV decode budget.
     path = tree / 'Speech.smali'
     text = path.read_text()
-    window_ms = 32_000
+    for name in ('fromHls', 'fromFile'):
+        text = replace(text, f'.method private static {name}(', f'.method static {name}(')
+    window_ms = 6_000
     for anchor, before, after in (
         ('.field static final WINDOW_MS:I = ', 90000, window_ms),
         ('const-wide/32 v8, ', 90000, window_ms),
@@ -144,6 +146,35 @@ def speech_windows(tree):
     text = replace(text, '    const-wide/16 v12, 0x2710', '    const-wide/16 v12, 0x0')
     text = replace(text, '    :cond_a\n    move-object/from16 v23, v6',
                    '    :cond_a\n    const-wide/16 v12, 0x2710\n    move-object/from16 v23, v6')
+    # HLS segments can start several seconds before the requested sample.
+    # Preserve the first PTS for relative streams, but only submit the last
+    # 100 ms of preroll to MediaCodec. Keep file seeks on the native path.
+    text = replace(text, '    :cond_4\n    invoke-virtual {v10, v15, v6}, Lmov/film/Speech$Packets;->next(Ljava/nio/ByteBuffer;[J)I',
+        """    :cond_4
+    move-object/from16 v22, v15
+    :air_packet
+    invoke-virtual {v10, v15, v6}, Lmov/film/Speech$Packets;->next(Ljava/nio/ByteBuffer;[J)I""")
+    text = replace(text, '    move-result v15\n\n    goto :goto_4', """    move-result v15
+    if-ltz v15, :goto_4
+    if-nez p4, :goto_4
+    aget-wide v23, v6, v1
+    if-eqz p3, :air_absolute
+    cmp-long v25, v20, v16
+    if-nez v25, :air_relative
+    move-wide/from16 v20, v23
+    :air_relative
+    sub-long v23, v23, v20
+    :air_absolute
+    add-long v23, p1, v23
+    const-wide/32 v25, 100000
+    add-long v23, v23, v25
+    iget-wide v12, v4, Lmov/film/Speech$Pcm;->start:J
+    cmp-long v25, v23, v12
+    const-wide/16 v12, 0x0
+    if-gez v25, :goto_4
+    move-object/from16 v15, v22
+    invoke-virtual {v15}, Ljava/nio/Buffer;->clear()Ljava/nio/Buffer;
+    goto :air_packet""")
     path.write_text(text)
 
 
@@ -751,7 +782,7 @@ def compile_adapter(work, build, java, android, env, drawables):
         }''',
         'Palette': 'final class Palette { static int CARD, TEXT, TEXT_DIM, NOTE, LIT, EDGE, ACCENT, ACCENT_HOT; }',
         'Look': 'final class Look { static native boolean phone(); }',
-        'Subs': 'final class Subs { static final class Cue { public int from; public String text; } }',
+        'Subs': 'final class Subs { static final class Cue { public int from, to; public String text; } }',
         'SubsOnline': '''final class SubsOnline {
             static final class Found {
                 double fps;
@@ -761,19 +792,49 @@ def compile_adapter(work, build, java, android, env, drawables):
             static native List<?> load(Found choice) throws java.io.IOException;
         }''',
         'Align': '''final class Align {
-            static final class Side {}
+            static final class Side {
+                String url, ua;
+                java.util.Map<String, String> headers;
+                boolean slow;
+                Side(String url, java.util.Map<String, String> headers, String ua) {}
+            }
+            static final class Clip {
+                List<String> segments;
+                static native Clip open(android.content.Context context, Side side, String tag, Job job);
+                native void close();
+            }
             static final class Job { Job(long limit) {} native void cancel(); native boolean isCancelled(); }
         }''',
+        'Vad': '''final class Vad implements AutoCloseable {
+            static native Vad open(int mode);
+            public native void close();
+        }''',
+        'Ten': '''final class Ten implements AutoCloseable {
+            static native Ten open();
+            public native void close();
+        }''',
         'Speech': '''final class Speech {
+            static native String audioOnly(String url);
+            static native long start(int index, long duration);
+            static native boolean[] fromHls(android.content.Context context, Align.Clip clip, long start,
+                Vad vad, Ten ten, Align.Job job) throws java.io.IOException;
+            static native boolean[] fromFile(android.content.Context context, Align.Side side, long start,
+                Vad vad, Ten ten, Align.Job job) throws java.io.IOException;
             interface Progress { void at(int done, int total); }
-            static native List<?> windows(android.content.Context context, Align.Side side, long duration,
-                Align.Job job, Progress progress);
         }''',
         'SubsSpeech': '''final class SubsSpeech {
-            static native SubsSync.Fit fit(List<?> windows, List<?> cues, long duration, double fps);
+            static final class Window {
+                int fromMs;
+                boolean[] speech;
+                Window(int from, boolean[] speech) {}
+            }
         }''',
         'SubsSync': '''final class SubsSync {
-            static final class Fit { boolean ok; int shiftMs; }
+            static final class Fit {
+                boolean ok; int shiftMs; double score;
+                Fit(double rate, int offset, double score, boolean ok, String why) {}
+            }
+            static native double[] rates(double fps);
             static native List<?> apply(List<?> cues, Fit fit);
         }''',
         'Diag': 'final class Diag { public static native void e(String message, Throwable failure); }',
@@ -784,7 +845,7 @@ def compile_adapter(work, build, java, android, env, drawables):
         source = work / f'{name}.java'
         source.write_text(f'package mov.film; import java.util.List; {declaration}')
         sources.append(source)
-    adapters = ('SubtitleSync', 'SubtitleControls', 'SubtitleSearch', 'PlayerMenuStyle', 'RemoteSubtitlePicker')
+    adapters = ('SpeechTiming', 'SpeechSamples', 'SubtitleSync', 'SubtitleControls', 'SubtitleSearch', 'PlayerMenuStyle', 'RemoteSubtitlePicker')
     run([java.with_name('javac'), '--release', '8', '-cp', android, '-d', classes,
          *(ROOT / f'{name}.java' for name in adapters), *sources], env)
     stub_jar = work / 'stubs.jar'

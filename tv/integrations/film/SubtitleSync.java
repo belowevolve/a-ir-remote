@@ -20,8 +20,9 @@ final class SubtitleSync {
 
     private final PlayerActivity player;
     private final String video;
-    private final Align.Job job = new Align.Job(180_000L);
-    private List<?> windows;
+    private final Align.Job job = new Align.Job(14_000L);
+    private List<SubsSpeech.Window> windows;
+    private final Runnable timeout = this::timedOut;
     private int activeTurn;
     private String progress;
 
@@ -33,12 +34,13 @@ final class SubtitleSync {
 
     static void cancel(PlayerActivity player) {
         if (player.airSync == null) return;
+        player.getWindow().getDecorView().removeCallbacks(player.airSync.timeout);
         player.airSync.job.cancel();
         player.airSync = null;
         player.airSpeechProgress("");
     }
 
-    static void selected(PlayerActivity player, List<?> cues) {
+    static void selected(PlayerActivity player, List<Subs.Cue> cues) {
         String video = player.airSubtitleVideo();
         if (player.airSync != null && !player.airSync.video.equals(video)) cancel(player);
         if (video == null || video.isEmpty() || cues.size() < 20 || player.airSubtitleFit() != null
@@ -58,17 +60,26 @@ final class SubtitleSync {
             && player.airSubtitleShift() == 0;
     }
 
-    private void start(Align.Side side, int duration, int turn, List<?> cues, double fps) {
+    private void timedOut() {
+        if (player.airSync != this) return;
+        boolean notify = current(activeTurn);
+        cancel(player);
+        if (notify) player.say(Lang.en() ? "Sync timed out · timing unchanged" : "Не успел сверить · сдвиг не изменён");
+    }
+
+    private void start(Align.Side side, int duration, int turn, List<Subs.Cue> cues, double fps) {
         activeTurn = turn;
+        player.getWindow().getDecorView().removeCallbacks(timeout);
+        player.getWindow().getDecorView().postDelayed(timeout, 15_000);
         // The download callback clears the player badge after assigning the cues.
         player.getWindow().getDecorView().post(() -> {
             if (current(turn)) player.airSpeechProgress(progress);
         });
         new Thread(() -> {
             try {
-                List<?> speech = samples(side, duration);
-                if (job.isCancelled() || player.airSubtitleTurn() != turn) return;
-                SubsSync.Fit fit = speech == null ? null : SubsSpeech.fit(speech, cues, duration, fps);
+                List<SubsSpeech.Window> speech = samples(side, duration);
+                if (speech == null || player.airSubtitleTurn() != turn) return;
+                SubsSync.Fit fit = SpeechTiming.fit(speech, cues, duration, fps);
                 List<?> aligned = fit != null && fit.ok ? SubsSync.apply(cues, fit) : null;
                 player.runOnUiThread(() -> finish(turn, cues, aligned, fit));
             } catch (Exception failure) {
@@ -80,20 +91,21 @@ final class SubtitleSync {
 
     private void finish(int turn, List<?> cues, List<?> aligned, SubsSync.Fit fit) {
         if (!current(turn) || player.airSubtitleCues() != cues) return;
+        player.getWindow().getDecorView().removeCallbacks(timeout);
         player.airSpeechProgress("");
         if (aligned != null) {
             player.airApplyFit(aligned, fit);
             player.say(SubtitleControls.autoLabel(fit, Lang.en()));
         } else {
-            if (windows == null) player.airSync = null;
+            if (windows == null || windows.size() < SpeechTiming.MIN_SAMPLES) cancel(player);
             player.say(Lang.en() ? "No reliable match · timing unchanged" : "Нет точного совпадения · сдвиг не изменён");
         }
     }
 
     // Reuse the same audio analysis if the viewer changes tracks during playback.
-    private synchronized List<?> samples(Align.Side side, int duration) {
+    private synchronized List<SubsSpeech.Window> samples(Align.Side side, int duration) throws InterruptedException {
         if (windows == null && !job.isCancelled()) {
-            windows = Speech.windows(player.getApplicationContext(), side, duration, job, (done, total) ->
+            windows = new SpeechSamples().read(player.getApplicationContext(), side, duration, job, (done, total) ->
                 player.runOnUiThread(() -> {
                     progress = (Lang.en() ? "Subtitles · " : "Субтитры · ") + done + "/" + total;
                     if (current(activeTurn)) player.airSpeechProgress(progress);

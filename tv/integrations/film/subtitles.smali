@@ -223,10 +223,20 @@
 .end method
 
 .method airSpeechProgress(Ljava/lang/String;)V
-    .locals 1
+    .locals 3
     invoke-virtual {p1}, Ljava/lang/String;->isEmpty()Z
     move-result v0
     xor-int/lit8 v0, v0, 0x1
+    iget-object v1, p0, Lmov/film/PlayerActivity;->hunt:Landroid/widget/LinearLayout;
+    if-eqz v1, :air_status
+    const/4 v2, 0x0
+    invoke-virtual {v1, v2}, Landroid/view/ViewGroup;->getChildAt(I)Landroid/view/View;
+    move-result-object v1
+    if-eqz v0, :air_spinner
+    const/16 v2, 0x8
+    :air_spinner
+    invoke-virtual {v1, v2}, Landroid/view/View;->setVisibility(I)V
+    :air_status
     invoke-direct {p0, v0, p1}, Lmov/film/PlayerActivity;->subsHunt(ZLjava/lang/String;)V
     return-void
 .end method
