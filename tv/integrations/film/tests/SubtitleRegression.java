@@ -5,7 +5,9 @@ import android.app.Instrumentation;
 import android.os.Bundle;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.Random;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -49,6 +51,7 @@ public final class SubtitleRegression extends Instrumentation {
                     || (Boolean) matches.invoke(null, "Pilot.S01E020", 1, 2)
                     || (Boolean) matches.invoke(null, "Pilot.S02E02", 1, 2)) throw new AssertionError("Episode filter");
             report.append("Timing and episode checks passed\n");
+            speechAlignment(report);
             if (args.containsKey("imdb")) lookup(report);
             code = Activity.RESULT_OK;
         } catch (Throwable error) {
@@ -56,6 +59,45 @@ public final class SubtitleRegression extends Instrumentation {
         }
         result.putString("stream", report.toString());
         finish(code, result);
+    }
+
+    private void speechAlignment(StringBuilder report) throws Exception {
+        java.lang.reflect.Constructor<?> cue = type("Subs$Cue").getDeclaredConstructor(int.class, int.class, String.class);
+        java.lang.reflect.Constructor<?> window = type("SubsSpeech$Window").getDeclaredConstructor(int.class, boolean[].class);
+        cue.setAccessible(true);
+        window.setAccessible(true);
+        Method fit = method("SubsSpeech", "fit", List.class, List.class, long.class, double.class);
+        Field accepted = type("SubsSync$Fit").getDeclaredField("ok");
+        Field shift = type("SubsSync$Fit").getDeclaredField("shiftMs");
+        accepted.setAccessible(true);
+        shift.setAccessible(true);
+        for (int delay : new int[]{87_300, 123_600, -32_100, 0}) {
+            Random random = new Random(31);
+            List<Object> windows = new ArrayList<>();
+            List<Object> cues = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                int start = 180_000 + i * 360_000;
+                boolean[] speech = new boolean[4500];
+                for (int t = 0; t < 410; ) {
+                    int length = 10 + random.nextInt(25);
+                    java.util.Arrays.fill(speech, t * 10, t * 10 + length * 8, true);
+                    int from = start + t * 100 + delay;
+                    cues.add(cue.newInstance(from, from + length * 100, "Реплика"));
+                    t += length + 4 + random.nextInt(20);
+                }
+                windows.add(window.newInstance(start, speech));
+            }
+            Object result = fit.invoke(null, windows, cues, 3_000_000L, 0d);
+            if (result == null || !accepted.getBoolean(result) || Math.abs(shift.getInt(result) + delay) > 200)
+                throw new AssertionError("Wrong speech correction for delay " + delay);
+            if (delay == 0) {
+                windows.clear();
+                windows.add(window.newInstance(180_000, new boolean[4500]));
+                result = fit.invoke(null, windows, cues, 3_000_000L, 0d);
+                if (result != null && accepted.getBoolean(result)) throw new AssertionError("Aligned silence");
+            }
+        }
+        report.append("Speech alignment and silence checks passed\n");
     }
 
     private void lookup(StringBuilder report) throws Exception {
