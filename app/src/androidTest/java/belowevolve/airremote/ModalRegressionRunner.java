@@ -616,6 +616,16 @@ public final class ModalRegressionRunner extends Instrumentation {
         }
         capture("pin-field");
     }
+    private AccessibilityNodeInfo awaitEditable() {
+        long deadline = SystemClock.elapsedRealtime() + 7_000;
+        do {
+            automation.clearCache();
+            AccessibilityNodeInfo field = editable(root());
+            if (field != null && field.isEnabled()) return field;
+            SystemClock.sleep(50);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        throw new CheckFailure("code_field_unavailable");
+    }
     private AccessibilityNodeInfo editable(AccessibilityNodeInfo node) {
         if (node == null) return null;
         if (node.isEditable() && node.isVisibleToUser()) return node;
@@ -648,11 +658,11 @@ public final class ModalRegressionRunner extends Instrumentation {
         View qrWindow = focusedWindow(); requireDialogStack(qrWindow, 2, bluetoothWindow);
         click(await("Ввести код")); await("Ввести код"); requireDialogStack(focusedWindow(), 3, qrWindow);
         Bundle draft = new Bundle(); draft.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "fixture draft");
-        require(editable(root()).performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, draft), "code_draft_rejected");
+        require(awaitEditable().performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, draft), "code_draft_rejected");
         waitForIdleSync(); SystemClock.sleep(150);
         phase = "pc_recreate_code";
         recreateActivity(); await("Ввести код");
-        require("fixture draft".contentEquals(editable(root()).getText()), "code_draft_lost_on_recreation");
+        require("fixture draft".contentEquals(awaitEditable().getText()), "code_draft_lost_on_recreation");
         requireDialogStack(focusedWindow(), 3, null);
         click(await("Сканировать QR")); await("Ввести код"); requireDialogStack(focusedWindow(), 2, null);
         require(find(root(), "Не удалось открыть камеру") == null, "qr_camera_did_not_resume");
@@ -678,7 +688,7 @@ public final class ModalRegressionRunner extends Instrumentation {
             // The emulator host has no listener on this fixture port.
             code.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
                     dummy.replace("192.168.31.126", "10.0.2.2"));
-            require(editable(root()).performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, code), "fixture_code_rejected");
+            require(awaitEditable().performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, code), "fixture_code_rejected");
             click(await("Подключить"));
             await("Повторить"); await("10.0.2.2");
             click(await("Повторить")); await("Повторить");
