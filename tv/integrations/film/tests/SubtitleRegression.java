@@ -7,8 +7,8 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.Random;
 import java.util.List;
+import java.util.Random;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -67,6 +67,9 @@ public final class SubtitleRegression extends Instrumentation {
         cue.setAccessible(true);
         window.setAccessible(true);
         Method fit = method("SubsSpeech", "fit", List.class, List.class, long.class, double.class);
+        Field windowMs = type("Speech").getDeclaredField("WINDOW_MS");
+        windowMs.setAccessible(true);
+        int frames = windowMs.getInt(null) / 10;
         Field accepted = type("SubsSync$Fit").getDeclaredField("ok");
         Field shift = type("SubsSync$Fit").getDeclaredField("shiftMs");
         accepted.setAccessible(true);
@@ -77,8 +80,8 @@ public final class SubtitleRegression extends Instrumentation {
             List<Object> cues = new ArrayList<>();
             for (int i = 0; i < 8; i++) {
                 int start = 180_000 + i * 360_000;
-                boolean[] speech = new boolean[4500];
-                for (int t = 0; t < 410; ) {
+                boolean[] speech = new boolean[frames];
+                for (int t = 0; t < frames / 10 - 40; ) {
                     int length = 10 + random.nextInt(25);
                     java.util.Arrays.fill(speech, t * 10, t * 10 + length * 8, true);
                     int from = start + t * 100 + delay;
@@ -90,9 +93,15 @@ public final class SubtitleRegression extends Instrumentation {
             Object result = fit.invoke(null, windows, cues, 3_000_000L, 0d);
             if (result == null || !accepted.getBoolean(result) || Math.abs(shift.getInt(result) + delay) > 200)
                 throw new AssertionError("Wrong speech correction for delay " + delay);
+            if (delay == 87_300) {
+                Method label = method("SubtitleControls", "autoLabel", type("SubsSync$Fit"), boolean.class);
+                String ru = (String) label.invoke(null, result, false);
+                String en = (String) label.invoke(null, result, true);
+                if (!ru.contains("-87,") || !en.contains("-87.")) throw new AssertionError("Sync result: " + ru + ", " + en);
+            }
             if (delay == 0) {
                 windows.clear();
-                windows.add(window.newInstance(180_000, new boolean[4500]));
+                windows.add(window.newInstance(180_000, new boolean[frames]));
                 result = fit.invoke(null, windows, cues, 3_000_000L, 0d);
                 if (result != null && accepted.getBoolean(result)) throw new AssertionError("Aligned silence");
             }
