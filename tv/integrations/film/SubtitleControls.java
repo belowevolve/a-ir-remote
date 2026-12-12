@@ -429,7 +429,16 @@ final class SubtitleControls {
     }
 
     private static void updateValue(PlayerActivity player, TextView value, boolean english) {
-        value.setText(formatShift(player.airSubtitleShift(), english));
+        SubsSync.Fit fit = player.airSubtitleFit();
+        int nudge = player.airSubtitleShift();
+        String manual = formatShift(nudge, english);
+        value.setText(fit == null ? manual : autoLabel(fit, english) + (nudge == 0 ? "" : " · " + manual));
+    }
+
+    static String autoLabel(SubsSync.Fit fit, boolean english) {
+        if (Math.abs(fit.shiftMs) < 50) return english ? "Subtitles synced" : "Субтитры синхронизированы";
+        return String.format(english ? Locale.ENGLISH : Locale.forLanguageTag("ru"),
+            english ? "Auto sync %+.1f s" : "Автосдвиг %+.1f с", fit.shiftMs / 1000.0);
     }
 
     private static String stepLabel(int step, boolean english) {

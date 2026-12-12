@@ -721,7 +721,9 @@ def compile_adapter(work, build, java, android, env, drawables):
             native Align.Side airSpeechSide(String video);
             native boolean airSpeechBlocked(Align.Side side);
             native SubsOnline.Found airSubtitleChoice();
-            native boolean airSubtitleFitted();
+            native SubsSync.Fit airSubtitleFit();
+            native void airSpeechProgress(String text);
+            native void say(String text);
             native void airApplyFit(List<?> cues, SubsSync.Fit fit);
             native int airSubtitleTurn();
             native void airShowSubtitles(int turn, SubsOnline.Found choice, String label, String video,
@@ -763,13 +765,15 @@ def compile_adapter(work, build, java, android, env, drawables):
             static final class Job { Job(long limit) {} native void cancel(); native boolean isCancelled(); }
         }''',
         'Speech': '''final class Speech {
-            static native List<?> windows(android.content.Context context, Align.Side side, long duration, Align.Job job);
+            interface Progress { void at(int done, int total); }
+            static native List<?> windows(android.content.Context context, Align.Side side, long duration,
+                Align.Job job, Progress progress);
         }''',
         'SubsSpeech': '''final class SubsSpeech {
             static native SubsSync.Fit fit(List<?> windows, List<?> cues, long duration, double fps);
         }''',
         'SubsSync': '''final class SubsSync {
-            static final class Fit { boolean ok; }
+            static final class Fit { boolean ok; int shiftMs; }
             static native List<?> apply(List<?> cues, Fit fit);
         }''',
         'Diag': 'final class Diag { public static native void e(String message, Throwable failure); }',
