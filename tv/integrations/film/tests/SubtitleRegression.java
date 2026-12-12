@@ -66,7 +66,7 @@ public final class SubtitleRegression extends Instrumentation {
         java.lang.reflect.Constructor<?> window = type("SubsSpeech$Window").getDeclaredConstructor(int.class, boolean[].class);
         cue.setAccessible(true);
         window.setAccessible(true);
-        Method fit = method("SubsSpeech", "fit", List.class, List.class, long.class, double.class);
+        Method fit = method("SpeechTiming", "fit", List.class, List.class, long.class, double.class);
         Field windowMs = type("Speech").getDeclaredField("WINDOW_MS");
         windowMs.setAccessible(true);
         int frames = windowMs.getInt(null) / 10;
@@ -81,12 +81,12 @@ public final class SubtitleRegression extends Instrumentation {
             for (int i = 0; i < 8; i++) {
                 int start = 180_000 + i * 360_000;
                 boolean[] speech = new boolean[frames];
-                for (int t = 0; t < frames / 10 - 40; ) {
-                    int length = 10 + random.nextInt(25);
+                for (int t = random.nextInt(6); t < frames / 10 - 12; ) {
+                    int length = 6 + random.nextInt(7);
                     java.util.Arrays.fill(speech, t * 10, t * 10 + length * 8, true);
                     int from = start + t * 100 + delay;
                     cues.add(cue.newInstance(from, from + length * 100, "Реплика"));
-                    t += length + 4 + random.nextInt(20);
+                    t += length + 2 + random.nextInt(6);
                 }
                 windows.add(window.newInstance(start, speech));
             }
@@ -100,13 +100,26 @@ public final class SubtitleRegression extends Instrumentation {
                 if (!ru.contains("-87,") || !en.contains("-87.")) throw new AssertionError("Sync result: " + ru + ", " + en);
             }
             if (delay == 0) {
+                // Repeated dialogue can give two equally plausible time offsets.
+                Field from = type("Subs$Cue").getDeclaredField("from");
+                Field to = type("Subs$Cue").getDeclaredField("to");
+                from.setAccessible(true);
+                to.setAccessible(true);
+                List<Object> repeated = new ArrayList<>(cues);
+                for (Object line : cues) {
+                    repeated.add(cue.newInstance(from.getInt(line) + 60_000, to.getInt(line) + 60_000, "Повтор"));
+                }
+                if (fit.invoke(null, windows, repeated, 3_000_000L, 0d) != null)
+                    throw new AssertionError("Ambiguous dialogue should not move the track");
+                if (fit.invoke(null, windows.subList(0, 4), cues, 3_000_000L, 0d) != null)
+                    throw new AssertionError("Insufficient samples should not move the track");
                 windows.clear();
-                windows.add(window.newInstance(180_000, new boolean[frames]));
+                for (int i = 0; i < 8; i++) windows.add(window.newInstance(180_000 + i * 360_000, new boolean[frames]));
                 result = fit.invoke(null, windows, cues, 3_000_000L, 0d);
                 if (result != null && accepted.getBoolean(result)) throw new AssertionError("Aligned silence");
             }
         }
-        report.append("Speech alignment and silence checks passed\n");
+        report.append("Speech alignment, ambiguity and silence checks passed\n");
     }
 
     private void lookup(StringBuilder report) throws Exception {
