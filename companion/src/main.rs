@@ -47,7 +47,8 @@ fn run() -> anyhow::Result<()> {
     }
     #[cfg(not(windows))]
     {
-        eprintln!("Air Companion: audio receiver on {}:54346. Keyboard sync and pairing UI currently require Windows.",app.host);
+        let host = server::pairing_host().map_or_else(|| "0.0.0.0".to_owned(), |ip| ip.to_string());
+        eprintln!("Air Companion: audio receiver on {host}:54346. Keyboard sync and pairing UI currently require Windows.");
         loop {
             std::thread::park();
         }

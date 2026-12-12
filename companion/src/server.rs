@@ -3,7 +3,7 @@ use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 use std::{
     io::{Read, Write},
-    net::{Shutdown, TcpListener, TcpStream},
+    net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream},
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
@@ -12,9 +12,24 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Prefer an interface with a default route over host-only VM adapters.
+// Networks without a gateway can still pair over a private LAN.
+pub fn pairing_host() -> Option<Ipv4Addr> {
+    private_ipv4(local_ip_address::local_ip().ok()).or_else(|| {
+        let interfaces = local_ip_address::list_afinet_netifas().ok()?;
+        private_ipv4(interfaces.into_iter().map(|(_, address)| address))
+    })
+}
+
+fn private_ipv4(addresses: impl IntoIterator<Item = IpAddr>) -> Option<Ipv4Addr> {
+    addresses.into_iter().find_map(|address| match address {
+        IpAddr::V4(ip) if ip.is_private() => Some(ip),
+        _ => None,
+    })
+}
+
 pub struct App {
     pub identity: Identity,
-    pub host: String,
     pub outputs: Vec<String>,
     pub output: Mutex<String>,
     pub status: Mutex<String>,
@@ -38,19 +53,8 @@ impl App {
                     .cloned()
             })
             .unwrap_or_default();
-        let addresses = local_ip_address::list_afinet_netifas()?;
-        let host = addresses
-            .iter()
-            .filter_map(|(_, a)| match a {
-                std::net::IpAddr::V4(v) if v.is_private() && !v.is_loopback() => Some(*v),
-                _ => None,
-            })
-            .min_by_key(|a| if a.octets()[0] == 192 { 0 } else { 1 })
-            .context("Connect to a local network")?
-            .to_string();
         Ok(Arc::new(Self {
             identity,
-            host,
             outputs,
             output: Mutex::new(output),
             status: Mutex::new("Ожидание телефона".into()),
@@ -312,6 +316,18 @@ fn capabilities() -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pairing_uses_the_routed_lan_before_virtual_adapters() {
+        let lan = Ipv4Addr::new(10, 0, 0, 8);
+        let vm = Ipv4Addr::new(192, 168, 56, 1);
+        assert_eq!(private_ipv4([lan.into(), vm.into()]), Some(lan));
+        let public = IpAddr::from([203, 0, 113, 1]);
+        assert_eq!(private_ipv4([public, vm.into()]), Some(vm));
+        assert_eq!(
+            private_ipv4([public, Ipv4Addr::LOCALHOST.into(), "::1".parse().unwrap()]),
+            None
+        );
+    }
     #[test]
     fn rejects_unbounded_requests() {
         assert!(read_line(&mut &vec![b'x'; 1026][..]).is_err());

@@ -5,6 +5,7 @@ use std::{
     mem::size_of,
     ptr::{null, null_mut},
     sync::{Arc, OnceLock},
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::*,
@@ -73,7 +74,8 @@ struct Visual {
     caption_icon: HICON,
     pairing: crate::pairing_view::PairingView,
     small: HFONT,
-    qr: QrCode,
+    qr: Option<(String, QrCode)>,
+    next_address_check: Instant,
     status: String,
     microphone_test: Option<crate::microphone_test::MicrophoneTest>,
 }
@@ -183,13 +185,8 @@ impl Visual {
             ),
             pairing: crate::pairing_view::PairingView::new(APP.get().unwrap().phone_connections()),
             small: font(13, 400),
-            qr: QrCode::new(
-                APP.get()
-                    .unwrap()
-                    .identity
-                    .pairing_uri(&APP.get().unwrap().host),
-            )
-            .unwrap(),
+            qr: None,
+            next_address_check: Instant::now(),
             status: String::new(),
             microphone_test: None,
         }
@@ -394,7 +391,26 @@ unsafe fn controls(window: HWND) {
     layout(window);
     sync_microphone_monitor(window);
 }
+unsafe fn refresh_code(window: HWND) {
+    let v = &mut *(GetWindowLongPtrW(window, GWLP_USERDATA) as *mut Visual);
+    if !v.pairing.expanded {
+        return;
+    }
+    v.next_address_check = Instant::now() + Duration::from_secs(3);
+    let code = crate::server::pairing_host()
+        .map(|ip| APP.get().unwrap().identity.pairing_uri(&ip.to_string()));
+    if code.as_ref() != v.qr.as_ref().map(|(uri, _)| uri) {
+        v.qr = code.map(|uri| {
+            let qr = QrCode::new(&uri).unwrap();
+            (uri, qr)
+        });
+        InvalidateRect(window, null(), 0);
+    }
+    EnableWindow(GetDlgItem(window, COPY), i32::from(v.qr.is_some()));
+}
+
 unsafe fn layout(window: HWND) {
+    refresh_code(window);
     let v = visual(window);
     for id in [
         OUTPUT,
@@ -481,8 +497,11 @@ unsafe fn layout(window: HWND) {
     }
 }
 unsafe fn copy_code(window: HWND) {
-    let app = APP.get().unwrap();
-    let text = wide(&app.identity.pairing_uri(&app.host));
+    refresh_code(window);
+    let Some((uri, _)) = &visual(window).qr else {
+        return;
+    };
+    let text = wide(uri);
     if OpenClipboard(window) == 0 {
         return;
     }
@@ -570,36 +589,47 @@ unsafe fn paint(window: HWND) {
             v.text,
             DT_SINGLELINE,
         );
-        let count = v.qr.width() as i32;
-        let scale = (v.px(432) / (count + 8)).max(1);
-        let side = (count + 8) * scale;
-        let left = (v.px(560) - side) / 2;
-        let top = v.px(76) + (v.px(432) - side) / 2;
-        FillRect(
-            mem,
-            &RECT {
-                left,
-                top,
-                right: left + side,
-                bottom: top + side,
-            },
-            GetStockObject(WHITE_BRUSH) as _,
-        );
-        for y in 0..count {
-            for x in 0..count {
-                if v.qr[(x as usize, y as usize)] == Color::Dark {
-                    FillRect(
-                        mem,
-                        &RECT {
-                            left: left + (x + 4) * scale,
-                            top: top + (y + 4) * scale,
-                            right: left + (x + 5) * scale,
-                            bottom: top + (y + 5) * scale,
-                        },
-                        GetStockObject(BLACK_BRUSH) as _,
-                    );
+        if let Some((_, qr)) = &v.qr {
+            let count = qr.width() as i32;
+            let scale = (v.px(432) / (count + 8)).max(1);
+            let side = (count + 8) * scale;
+            let left = (v.px(560) - side) / 2;
+            let top = v.px(76) + (v.px(432) - side) / 2;
+            FillRect(
+                mem,
+                &RECT {
+                    left,
+                    top,
+                    right: left + side,
+                    bottom: top + side,
+                },
+                GetStockObject(WHITE_BRUSH) as _,
+            );
+            for y in 0..count {
+                for x in 0..count {
+                    if qr[(x as usize, y as usize)] == Color::Dark {
+                        FillRect(
+                            mem,
+                            &RECT {
+                                left: left + (x + 4) * scale,
+                                top: top + (y + 4) * scale,
+                                right: left + (x + 5) * scale,
+                                bottom: top + (y + 5) * scale,
+                            },
+                            GetStockObject(BLACK_BRUSH) as _,
+                        );
+                    }
                 }
             }
+        } else {
+            v.text(
+                mem,
+                "Подключите ПК к локальной сети",
+                v.rect(32, 268, 496, 32),
+                v.normal,
+                v.muted,
+                DT_CENTER | DT_SINGLELINE,
+            );
         }
     } else {
         for (title, y, height) in [
@@ -887,6 +917,9 @@ unsafe fn sync_status(window: HWND) {
     }
     if changed {
         resize(window);
+    }
+    if visual(window).pairing.expanded && Instant::now() >= visual(window).next_address_check {
+        refresh_code(window);
     }
     sync_microphone_monitor(window);
 }
