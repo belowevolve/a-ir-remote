@@ -23,13 +23,11 @@ class SettingsActivity : QuietActivity() {
   private var page by mutableStateOf("main")
   private var colorCode by mutableIntStateOf(183)
   private var mediaAccess by mutableStateOf(false)
-  private var cadenceRecovery by mutableStateOf(true)
   private var appsRevision by mutableIntStateOf(0)
 
   override fun onResume() {
     super.onResume()
     appsRevision++
-    cadenceRecovery = DisplayCadenceRecovery.enabled(this)
     mediaAccess = getSystemService(android.app.NotificationManager::class.java)
       .isNotificationListenerAccessGranted(ComponentName(this, MediaAccessService::class.java))
   }
@@ -152,24 +150,15 @@ class SettingsActivity : QuietActivity() {
                           RemoteIcons.Settings,
                           "android",
                         ),
-                      ).toMutableList().apply {
-                        if (DisplayCadenceRecovery.supported)
-                          add(size - 1, Triple("Плавность интерфейса", R.drawable.ic_display_motion, "display-cadence"))
-                      }
+                      )
                     entries.forEach { (text, icon, target) ->
                       @Composable
                       fun action(modifier: Modifier) {
                         TvAction(text, modifier.fillMaxWidth(), icon,
-                          trailingText = when (target) {
-                            "media-access" -> if (mediaAccess) "Включено" else "Выключено"
-                            "display-cadence" -> if (cadenceRecovery) "Авто" else "Выключено"
-                            else -> null
-                          }) {
+                          trailingText = if (target == "media-access") {
+                            if (mediaAccess) "Включено" else "Выключено"
+                          } else null) {
                           when (target) {
-                            "display-cadence" -> {
-                              cadenceRecovery = !cadenceRecovery
-                              DisplayCadenceRecovery.setEnabled(this@SettingsActivity, cadenceRecovery)
-                            }
                             "theme" ->
                               startActivity(
                                 Intent(
