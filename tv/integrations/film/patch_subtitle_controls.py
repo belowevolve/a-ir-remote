@@ -129,7 +129,7 @@ def speech_windows(tree):
     # Eight shorter samples keep early/late agreement checks within the TV decode budget.
     path = tree / 'Speech.smali'
     text = path.read_text()
-    window_ms = 45_000
+    window_ms = 32_000
     for anchor, before, after in (
         ('.field static final WINDOW_MS:I = ', 90000, window_ms),
         ('const-wide/32 v8, ', 90000, window_ms),
@@ -139,6 +139,11 @@ def speech_windows(tree):
         ('const/16 v1, ', 4500, window_ms // 20),
     ):
         text = replace(text, anchor + hex(before) + '\n', anchor + hex(after) + '\n')
+    # Feed the decoder without waiting for each individual packet. Wait for
+    # output only when input slots are full or the stream has ended.
+    text = replace(text, '    const-wide/16 v12, 0x2710', '    const-wide/16 v12, 0x0')
+    text = replace(text, '    :cond_a\n    move-object/from16 v23, v6',
+                   '    :cond_a\n    const-wide/16 v12, 0x2710\n    move-object/from16 v23, v6')
     path.write_text(text)
 
 
