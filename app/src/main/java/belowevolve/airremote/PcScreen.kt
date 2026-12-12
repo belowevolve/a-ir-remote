@@ -227,8 +227,11 @@ internal fun PcScreen(model: PcRemoteModel, landscape: Boolean = false) {
                     if (!landscape)
                         Box(Modifier.padding(horizontal = RemoteLayout.ScreenPadding)) {
                             AppHeader(
-                                if (model.connected) model.deviceName
-                                else "Подключить ПК",
+                                when {
+                                    model.connected -> model.deviceName
+                                    model.companionConnected -> "Компаньон подключён"
+                                    else -> "Подключить ПК"
+                                },
                                 onAction = {
                                     deviceDialog = model.deviceDialogPage(DeviceKind.PC)
                                 },

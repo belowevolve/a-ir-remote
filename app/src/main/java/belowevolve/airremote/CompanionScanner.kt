@@ -14,7 +14,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.BarcodeFormat
 import com.journeyapps.barcodescanner.BarcodeView
@@ -65,18 +64,20 @@ internal fun CompanionScannerContent(active: Boolean = true, onCode: (String) ->
             allowed = it
         }
     LaunchedEffect(active) { if (active && !allowed) permission.launch(Manifest.permission.CAMERA) }
-    val currentAllowed by rememberUpdatedState(allowed)
-    LaunchedEffect(allowed, active) {
-        if (allowed && active && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+    val lifecycleState by lifecycle.currentStateFlow.collectAsState()
+    if (allowed && active && lifecycleState == Lifecycle.State.RESUMED) {
+        DisposableEffect(camera) {
+            error = ""
             camera.decodeSingle { result -> if (currentActive) codeCallback(result.text) }
             camera.resume()
-        } else {
-            camera.stopDecoding()
-            camera.pause()
+            onDispose {
+                camera.stopDecoding()
+                camera.pause()
+            }
         }
     }
-    DisposableEffect(camera, lifecycle) {
-        var active = true
+    DisposableEffect(camera) {
+        var attached = true
         val listener =
             object : CameraPreview.StateListener {
                 override fun previewSized() = Unit
@@ -88,7 +89,7 @@ internal fun CompanionScannerContent(active: Boolean = true, onCode: (String) ->
                                 (parameters.zoomRatios.last() / 100f).coerceAtMost(8f)
                             else 1f
                         camera.post {
-                            if (active) {
+                            if (attached) {
                                 maxZoom = limit
                                 applyZoom(zoom)
                             }
@@ -106,17 +107,7 @@ internal fun CompanionScannerContent(active: Boolean = true, onCode: (String) ->
                 }
             }
         camera.addStateListener(listener)
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && currentAllowed && currentActive) camera.resume()
-            if (event == Lifecycle.Event.ON_PAUSE) camera.pause()
-        }
-        lifecycle.addObserver(observer)
-        if (allowed && currentActive && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) camera.resume()
-        onDispose {
-            active = false
-            lifecycle.removeObserver(observer)
-            camera.pause()
-        }
+        onDispose { attached = false }
     }
     Column(verticalArrangement = Arrangement.spacedBy(RemoteLayout.SmallGap)) {
         if (allowed) {

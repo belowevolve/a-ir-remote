@@ -83,11 +83,7 @@ fun MicrophoneScreen(model: PcRemoteModel, beforeStart: () -> Unit) {
                     PackageManager.PERMISSION_GRANTED
             ) {
                 error = "Нет доступа к микрофону"
-            } else if (
-                Build.VERSION.SDK_INT >= 37 &&
-                    context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) !=
-                        PackageManager.PERMISSION_GRANTED
-            ) {
+            } else if (!context.hasCompanionPermission()) {
                 error = "Нет доступа к устройствам поблизости"
             } else {
                 start()

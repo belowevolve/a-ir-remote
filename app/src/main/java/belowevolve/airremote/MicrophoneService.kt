@@ -8,8 +8,6 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.*
 import android.media.audiofx.NoiseSuppressor
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.os.*
 import android.util.Log
 import kotlinx.coroutines.*
@@ -155,13 +153,8 @@ class MicrophoneService : Service() {
     }
 
     private suspend fun stream(endpoint: CompanionEndpoint, natural: Boolean) = coroutineScope {
-        if (Build.VERSION.SDK_INT >= 37 && checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED)
-            throw SecurityException("Нет доступа к устройствам поблизости")
-        val cm = getSystemService(ConnectivityManager::class.java)
-        val network = cm.activeNetwork
-        require(network != null && cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
-            "Нет подключения к локальной сети Wi-Fi"
-        }
+        if (!hasCompanionPermission()) throw SecurityException("Нет доступа к устройствам поблизости")
+        val network = requireNotNull(companionNetwork()) { "Нет подключения к локальной сети Wi-Fi" }
         val connection = endpoint.open(network, "audio") { pending ->
             socket = pending
             if (destroyed) { pending.close(); throw CancellationException() }

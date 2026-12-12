@@ -1,9 +1,9 @@
 package belowevolve.airremote
 
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
+import java.io.EOFException
 import java.net.Socket
+import java.net.SocketException
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.*
 import org.json.JSONObject
@@ -11,6 +11,7 @@ import org.json.JSONObject
 internal class CompanionClient(
     private val context: Context,
     private val scope: CoroutineScope,
+    private val pendingPairing: () -> CompanionEndpoint?,
     private val onStatus: (Boolean, String?) -> Unit,
     private val onLayout: (String) -> Unit,
     private val onConnecting: (Boolean) -> Unit = {},
@@ -46,7 +47,7 @@ internal class CompanionClient(
 
     private fun openSession() {
         val endpoint =
-            CompanionEndpoint.load(context)
+            pendingPairing() ?: CompanionEndpoint.load(context)
                 ?: run {
                     stop()
                     return
@@ -55,19 +56,14 @@ internal class CompanionClient(
         val watchFocus = watchTextFocus()
         session = current
         current.job = scope.launch {
+            var fastRetry = true
             while (isActive) {
                 if (previous == null) onCapabilities(emptySet())
                 onConnecting(true)
                 try {
                     withContext(Dispatchers.IO) {
-                        val manager = context.getSystemService(ConnectivityManager::class.java)
-                        val network = manager.activeNetwork
-                        check(
-                            network != null &&
-                                manager
-                                    .getNetworkCapabilities(network)
-                                    ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-                        ) {
+                        if (!context.hasCompanionPermission()) throw SecurityException()
+                        val network = checkNotNull(context.companionNetwork()) {
                             "Для компаньона нужен Wi-Fi"
                         }
                         val connection =
@@ -81,6 +77,8 @@ internal class CompanionClient(
                                 }
                             }
                         try {
+                            // The PC pings every 3 s. Allow two missed pings on a busy Wi-Fi link.
+                            connection.soTimeout = 10_000
                             val input = connection.inputStream.buffered()
                             withContext(Dispatchers.Main) {
                                 if (session !== current) throw CancellationException()
@@ -94,6 +92,7 @@ internal class CompanionClient(
                                 // server-side control session has entered its event loop.
                                 if (!state.has("capabilities"))
                                     withContext(Dispatchers.Main) {
+                                        fastRetry = true
                                         if (session === current) retirePrevious()
                                     }
                                 if (state.has("capabilities")) {
@@ -126,9 +125,15 @@ internal class CompanionClient(
                     if (e is CancellationException || !isActive || session !== current)
                         throw CancellationException()
                     retirePrevious()
+                    if (fastRetry && (e is SocketException || e is EOFException)) {
+                        fastRetry = false
+                        delay(350)
+                        continue
+                    }
                     onConnecting(false)
                     onCapabilities(emptySet())
-                    onStatus(false, e.message ?: "Компаньон недоступен")
+                    onStatus(false, companionFailure(e))
+                    if (pendingPairing() != null) return@launch
                 }
                 delay(3000)
             }

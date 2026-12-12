@@ -6,8 +6,6 @@ import android.app.Application
 import android.bluetooth.*
 import android.content.*
 import android.content.pm.PackageManager
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.core.content.edit
@@ -160,11 +158,19 @@ class PcRemoteModel(application: Application) : AndroidViewModel(application) {
     private var companionEndpoint by mutableStateOf(CompanionEndpoint.load(application))
     val hasCompanion: Boolean get() = companionEndpoint != null
     val companionHost: String? get() = companionEndpoint?.host
+    private var pendingCompanion by mutableStateOf<CompanionEndpoint?>(null)
+    internal val pairingHost: String? get() = pendingCompanion?.host
     private val companion = CompanionClient(application, viewModelScope,
-        onConnecting = { companionConnecting = it && hasCompanion },
+        pendingPairing = { pendingCompanion },
+        onConnecting = { companionConnecting = it },
         onStatus = { active, error ->
+            if (active) pendingCompanion?.let { endpoint ->
+                CompanionEndpoint.save(context, endpoint)
+                companionEndpoint = endpoint
+                pendingCompanion = null
+            }
             companionConnected = active
-            companionError = error.takeIf { hasCompanion }
+            companionError = error
             // Text has its own TLS connection; a control reconnect must not cancel it.
         },
         onCapabilities = {
@@ -190,16 +196,20 @@ class PcRemoteModel(application: Application) : AndroidViewModel(application) {
         val endpoint = CompanionEndpoint.parse(code)
         interruptNativeKeyboard("Подключение изменилось. Открой клавиатуру заново.")
         cancelClipboard()
-        companion.stop()
-        CompanionEndpoint.save(context, endpoint)
-        companionEndpoint = endpoint
-        companion.start()
+        pendingCompanion = endpoint
+        reconnectCompanion()
+    }
+    fun cancelCompanionPairing() {
+        if (pendingCompanion == null) return
+        pendingCompanion = null
+        reconnectCompanion()
     }
     fun forgetCompanion() {
         interruptNativeKeyboard("Компаньон отключён. Локальный текст сохранён.")
         cancelClipboard()
         MicrophoneService.stop(context)
         companion.stop()
+        pendingCompanion = null
         CompanionEndpoint.save(context, null)
         companionEndpoint = null
         companionError = null
@@ -225,9 +235,8 @@ class PcRemoteModel(application: Application) : AndroidViewModel(application) {
             clipboardResult = "Нет доступа к буферу телефона"
             return
         }
-        val manager = context.getSystemService(ConnectivityManager::class.java)
-        val network = manager.activeNetwork
-        if (network == null || manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) {
+        val network = context.companionNetwork()
+        if (network == null) {
             clipboardResult = "Для компаньона нужен Wi-Fi"
             return
         }
@@ -285,9 +294,8 @@ class PcRemoteModel(application: Application) : AndroidViewModel(application) {
             failNativeKeyboard(if (endpoint == null) "Подключи Air Companion" else "Открой клавиатуру заново")
             return session
         }
-        val manager = context.getSystemService(ConnectivityManager::class.java)
-        val network = manager.activeNetwork
-        if (network == null || manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) {
+        val network = context.companionNetwork()
+        if (network == null) {
             failNativeKeyboard("Нет подключения к Wi-Fi")
             return session
         }

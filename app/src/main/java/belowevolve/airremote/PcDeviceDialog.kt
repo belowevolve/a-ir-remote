@@ -4,6 +4,7 @@ import android.Manifest
 import android.bluetooth.BluetoothAdapter
 import android.content.Intent
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -47,8 +48,12 @@ internal fun PcDeviceDialog(
         rememberSaveable(stateSaver = saver) { mutableStateOf(PcDialogNavigation(initialPage)) }
     val page = navigation.page
     val bluetoothAllowed = model.hasPermission()
+    var localAccess by remember { mutableStateOf(context.hasCompanionPermission()) }
+    val localPermission =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { localAccess = it }
     var waitingForBluetooth by rememberSaveable { mutableStateOf(false) }
     var scanningCompanion by rememberSaveable { mutableStateOf(!model.companionConnected) }
+    var submitted by remember { mutableStateOf(model.pairingHost != null) }
     var code by rememberSaveable { mutableStateOf("") }
     var error by rememberSaveable { mutableStateOf("") }
     val focus = remember { FocusRequester() }
@@ -56,6 +61,7 @@ internal fun PcDeviceDialog(
     fun close() {
         if (!closing) {
             closing = true
+            model.cancelCompanionPairing()
             onDismiss()
         }
     }
@@ -64,14 +70,16 @@ internal fun PcDeviceDialog(
         navigation = navigation.open(next)
     }
     fun back() {
-        if (navigation.canGoBack) navigation = navigation.back() else close()
+        if (model.pairingHost != null) {
+            submitted = false
+            model.cancelCompanionPairing()
+        } else if (navigation.canGoBack) navigation = navigation.back() else close()
     }
     fun pair(value: String) {
         try {
             model.pairCompanion(value)
-            code = ""
+            submitted = true
             error = ""
-            close()
         } catch (e: IllegalArgumentException) {
             code = value
             error = e.message.orEmpty()
@@ -107,12 +115,20 @@ internal fun PcDeviceDialog(
             close()
         }
     }
-    LaunchedEffect(model.companionConnected, page) {
-        if (scanningCompanion && model.companionConnected && PcDialogPage.COMPANION in navigation.pages) close()
+    LaunchedEffect(model.companionConnected, model.pairingHost, submitted) {
+        if (submitted && model.pairingHost == null) {
+            if (!model.companionConnected) {
+                submitted = false
+                return@LaunchedEffect
+            }
+            if (model.connected) Toast.makeText(context, "Компаньон подключён", Toast.LENGTH_SHORT).show()
+            close()
+        }
     }
     navigation.pages.forEachIndexed { index, page ->
         key(index, page) {
             val topmost = index == navigation.pages.lastIndex
+            val pairingHost = model.pairingHost.takeIf { topmost }
             RemoteDialog(
                 screen = page,
                 onDismissRequest = { if (topmost) close() },
@@ -121,6 +137,7 @@ internal fun PcDeviceDialog(
                     DeviceDialogTitle(
                         kind,
                         when {
+                            pairingHost != null -> "Air Companion"
                             page == PcDialogPage.BLUETOOTH -> "Подключить ПК"
                             page == PcDialogPage.COMPANION_CODE -> "Ввести код"
                             scanning -> "Сканировать QR"
@@ -171,7 +188,6 @@ internal fun PcDeviceDialog(
                                         if (model.companionConnected) "Компаньон подключён"
                                         else "Подключить компаньон",
                                         selected = model.companionConnected,
-                                        loading = model.companionConnecting && !model.companionConnected,
                                     ) {
                                         open(PcDialogPage.COMPANION)
                                     }
@@ -268,6 +284,21 @@ internal fun PcDeviceDialog(
                         PcDialogPage.COMPANION,
                         PcDialogPage.COMPANION_CODE ->
                             when {
+                                pairingHost != null ->
+                                    Column(verticalArrangement = Arrangement.spacedBy(RemoteLayout.SmallGap)) {
+                                        val failure = model.companionError
+                                        if (failure == null) {
+                                            Text("Подключение к $pairingHost…")
+                                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                                        } else {
+                                            Text(pairingHost)
+                                            Text(failure, color = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                Build.VERSION.SDK_INT >= 37 && !localAccess ->
+                                    TextButton(onClick = { localPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK) }) {
+                                        Text("Разрешить доступ к локальной сети")
+                                    }
                                 manual -> {
                                     Column(
                                         verticalArrangement = Arrangement.spacedBy(RemoteLayout.SmallGap)
@@ -290,8 +321,8 @@ internal fun PcDeviceDialog(
                                 }
                                 scanning ->
                                     CompanionScannerContent(
-                                        active = topmost && !model.companionConnected,
-                                        onCode = { if (topmost) pair(it) }
+                                        active = topmost && !closing && !submitted,
+                                        onCode = { if (topmost && !closing && !submitted) pair(it) }
                                     )
                                 else ->
                                     Column(
@@ -332,6 +363,10 @@ internal fun PcDeviceDialog(
                             ) {
                                 Text("Забыть ПК")
                             }
+                        pairingHost != null ->
+                            TextButton(onClick = ::back) {
+                                Text(if (page == PcDialogPage.COMPANION_CODE) "Изменить код" else "Сканировать QR")
+                            }
                         page == PcDialogPage.COMPANION_CODE ->
                             TextButton(onClick = ::back) { Text("Сканировать QR") }
                         page != PcDialogPage.SETTINGS && index > 0 ->
@@ -342,6 +377,12 @@ internal fun PcDeviceDialog(
                 confirmButton = { page ->
                     val scanning = page == PcDialogPage.COMPANION && scanningCompanion
                     when {
+                        pairingHost != null -> {
+                            if (model.companionError != null)
+                                TextButton(onClick = model::reconnectCompanion) { Text("Повторить") }
+                            else TextButton(onClick = ::close) { Text("Отмена") }
+                        }
+                        !localAccess && (scanning || page == PcDialogPage.COMPANION_CODE) -> Unit
                         page == PcDialogPage.COMPANION_CODE ->
                             TextButton(onClick = { pair(code) }, enabled = code.isNotBlank()) {
                                 Text("Подключить")

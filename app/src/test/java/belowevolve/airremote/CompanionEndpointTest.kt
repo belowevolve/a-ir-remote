@@ -12,6 +12,16 @@ class CompanionEndpointTest {
             assertThrows(IllegalArgumentException::class.java) { CompanionEndpoint.parse(bad) }
         }
     }
+    @Test fun connectionErrorsOfferRecoveryWithoutLeakingTransportDetails() {
+        val tls = javax.net.ssl.SSLHandshakeException("internal").apply {
+            initCause(java.security.cert.CertificateException("internal"))
+        }
+        assertTrue(companionFailure(tls).contains("QR"))
+        val refused = companionFailure(java.net.ConnectException("internal"))
+        assertTrue(refused.contains("Air Companion"))
+        assertFalse(refused.contains("internal"))
+        assertTrue(companionFailure(SecurityException()).contains("доступ"))
+    }
     @Test fun handshakeDoesNotConsumeFollowingAudio() {
         val input = ByteArrayInputStream("OK\nAirRemoteA2".toByteArray())
         assertEquals("OK", CompanionEndpoint.readLine(input))
