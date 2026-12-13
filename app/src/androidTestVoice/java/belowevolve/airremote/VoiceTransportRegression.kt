@@ -43,6 +43,11 @@ internal fun Instrumentation.checkVoiceTransport(): String = runBlocking {
                 controller.execute(command)
                 check(native.awaitKey().keyCodeValue == code)
             }
+            for ((action, code) in mapOf(VoiceMediaAction.REWIND to 89,
+                VoiceMediaAction.PLAY_PAUSE to 85, VoiceMediaAction.FAST_FORWARD to 90)) {
+                controller.execute(action)
+                check(native.awaitKey().keyCodeValue == code)
+            }
             check(controller.execute(VoiceCommandRequest(LocalVoiceCommand.VOLUME_UP, volumeSteps = 2)) == "Команда: Громче на 2 шага")
             repeat(2) { check(native.awaitKey().keyCodeValue == 24) }
             check(native.noKey()) { "Extra volume-up press" }
@@ -52,6 +57,7 @@ internal fun Instrumentation.checkVoiceTransport(): String = runBlocking {
             check(controller.execute(LocalVoiceCommand.TV_TOGGLE) == "Телевизор выключен")
             check(native.awaitKey().keyCodeValue == 26)
             check(controller.execute(LocalVoiceCommand.PAUSE) == "Телевизор выключен")
+            check(controller.execute(VoiceMediaAction.PLAY_PAUSE) == "Телевизор выключен")
             check(native.noKey()) { "Media woke the TV" }
             check(controller.execute(LocalVoiceCommand.TV_TOGGLE) == "Телевизор включён")
             check(native.awaitKey().keyCodeValue == 26)
@@ -59,6 +65,19 @@ internal fun Instrumentation.checkVoiceTransport(): String = runBlocking {
             check(native.appLinks.isEmpty()) { "Ordinary controls called an app helper" }
         }
         report.appendLine("Native power/media/volume, exact 2 up / 3 down presses without app-link support or Air Home; same TLS session: PASS")
+
+        VoiceTvFeatures.setAirHome(targetContext, host, true)
+        val airHomeMedia = LoopbackTv(identity.certificate, alias, automaticPower = true)
+        withController(airHomeMedia) { controller ->
+            controller.execute(VoiceMediaAction.REWIND)
+            controller.execute(VoiceMediaAction.FAST_FORWARD)
+            check(airHomeMedia.appLinks.poll(5, TimeUnit.SECONDS) == "airhome://remote/seek?seconds=-10")
+            check(airHomeMedia.appLinks.poll(5, TimeUnit.SECONDS) == "airhome://remote/seek?seconds=10")
+            check(airHomeMedia.appLinks.isEmpty())
+            check(airHomeMedia.noKey()) { "Air Home seek also sent a media key" }
+        }
+        VoiceTvFeatures.setAirHome(targetContext, host, false)
+        report.appendLine("Notification seek sends one ±10 s Air Home link per press: PASS")
 
         val youtube = LoopbackTv(identity.certificate, alias, automaticPower = true)
         withController(youtube) { controller ->

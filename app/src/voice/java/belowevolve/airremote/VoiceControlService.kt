@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -21,6 +22,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -48,9 +50,10 @@ internal data class VoiceControlStatus(
     val hasError: Boolean get() = !microphoneBorrowed && (tvError != null || commandFailed || microphoneUnavailable)
 }
 
-/** User-enabled local listening; the notification always exposes an immediate stop action. */
+/** User-enabled local listening and TV controls while the phone is locked. */
 class VoiceControlService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mediaActions = Channel<VoiceMediaAction>(Channel.BUFFERED)
     private var started = false
     @Volatile private var recorder: AudioRecord? = null
     @Volatile private var samplesRead = 0L
@@ -79,6 +82,15 @@ class VoiceControlService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        val mediaAction = VoiceMediaAction.entries.firstOrNull { it.intentAction == intent?.action }
+        if (mediaAction != null) {
+            if (started) {
+                mediaActions.trySend(mediaAction)
+                return START_STICKY
+            }
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (started) return START_STICKY
         try {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -98,7 +110,7 @@ class VoiceControlService : Service() {
             ).apply { setReferenceCounted(false); acquire() }
             scope.launch {
                 try {
-                    tv = VoiceTvController(this@VoiceControlService, scope) { error ->
+                    val controller = VoiceTvController(this@VoiceControlService, scope) { error ->
                         val before = mutableStatus.value
                         if (before.tvError != error) {
                             mutableStatus.update {
@@ -110,7 +122,9 @@ class VoiceControlService : Service() {
                             notifyStatus()
                         }
                     }
-                    if (BuildConfig.DEBUG) regressionController = tv
+                    tv = controller
+                    if (BuildConfig.DEBUG) regressionController = controller
+                    scope.launch { handleMediaActions(controller) }
                     capture()
                 } catch (_: CancellationException) { }
                 catch (error: Throwable) {
@@ -263,23 +277,48 @@ class VoiceControlService : Service() {
         }
     }
 
+    private suspend fun handleMediaActions(controller: VoiceTvController) {
+        for (action in mediaActions) {
+            try {
+                val result = controller.execute(action)
+                mutableStatus.update { it.copy(message = result, commandFailed = false) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.w(TAG, "Media action ${action.name} failed", error)
+                mutableStatus.update { it.copy(message = error.message ?: "Не удалось выполнить команду", commandFailed = true) }
+            }
+            notifyStatus()
+        }
+    }
+
     private fun notification(): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val stop = PendingIntent.getService(this, 0, Intent(this, VoiceControlService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this, CHANNEL)
+        val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_remote_monochrome)
-            .setContentTitle("Эйр слушает команды")
+            .setContentTitle("Эйр")
             .setContentText(mutableStatus.value.description)
             .setContentIntent(open)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_SERVICE)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .addAction(Notification.Action.Builder(null, "Остановить", stop).build())
-            .build()
+        for (action in VoiceMediaAction.entries) {
+            val intent = Intent(this, VoiceControlService::class.java).setAction(action.intentAction)
+            val pending = PendingIntent.getService(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+            builder.addAction(Notification.Action.Builder(Icon.createWithResource("android", action.icon), action.label, pending).build())
+        }
+        return builder.setStyle(Notification.MediaStyle().setShowActionsInCompactView(
+            VoiceMediaAction.REWIND.ordinal, VoiceMediaAction.PLAY_PAUSE.ordinal, VoiceMediaAction.FAST_FORWARD.ordinal,
+        )).build()
     }
 
     private fun notifyStatus() {
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification())
+        scope.launch(Dispatchers.Main.immediate) {
+            if (started && enabled(this@VoiceControlService)) {
+                getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification())
+            }
+        }
     }
 
     override fun onDestroy() {

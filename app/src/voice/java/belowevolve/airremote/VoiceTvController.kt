@@ -1,6 +1,7 @@
 package belowevolve.airremote
 
 import android.content.Context
+import belowevolve.shared.design.SeekText
 import java.io.IOException
 import java.net.SocketTimeoutException
 import kotlinx.coroutines.CancellationException
@@ -17,6 +18,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 private const val VOICE_TV_TAG = "AirRemoteVoice"
 
@@ -39,6 +42,7 @@ internal class VoiceTvController(
     @Volatile private var connectedHost = ""
     @Volatile private var preferredPort: Int? = null
     private var lastSleepRequestAt = Long.MIN_VALUE
+    private val commandLock = Mutex()
     private val reconnectSignal = Channel<Unit>(Channel.CONFLATED)
     private val stateChanged = MutableStateFlow(0L)
     @Volatile private var connectionError: String? = null
@@ -118,13 +122,36 @@ internal class VoiceTvController(
 
     suspend fun execute(command: LocalVoiceCommand): String = execute(VoiceCommandRequest(command))
 
-    suspend fun execute(request: VoiceCommandRequest): String = withContext(Dispatchers.IO) {
-        try { executeConnected(request) }
-        catch (error: IOException) {
-            // Power transitions can invalidate a vendor wake session without a socket EOF.
-            // Do not keep using its stale power state after an unconfirmed command.
-            reconnectNow()
-            throw error
+    suspend fun execute(request: VoiceCommandRequest): String = executeOnTv { host ->
+        executeConnected(request, host)
+    }
+
+    suspend fun execute(action: VoiceMediaAction): String = executeOnTv { host ->
+        awaitConnection(host)
+        if (!screenOn) return@executeOnTv "Телевизор выключен"
+        val airHome = VoiceTvFeatures.airHome(context, host)
+        val seconds = action.seekSeconds
+        if (airHome && seconds != null) {
+            seek(seconds)
+            SeekText.sent(seconds)
+        } else {
+            if (airHome) client.launchAppLink("airhome://remote/wake")
+            client.sendKey(action.keyCode)
+            "Команда: ${action.label}"
+        }
+    }
+
+    private suspend fun executeOnTv(send: suspend (String) -> String): String = withContext(Dispatchers.IO) {
+        commandLock.withLock {
+            val host = prefs.getString("host", "").orEmpty()
+            check(host.isNotBlank() && identity.hasPin(host)) { "Сначала подключи телевизор в пульте" }
+            try { send(host) }
+            catch (error: IOException) {
+                // Power transitions can invalidate a vendor wake session without a socket EOF.
+                // Do not keep using its stale power state after an unconfirmed command.
+                reconnectNow()
+                throw error
+            }
         }
     }
 
@@ -148,15 +175,13 @@ internal class VoiceTvController(
             throw IOException(connectionError ?: "ТВ недоступен. Проверьте питание и Wi-Fi")
     }
 
-    private suspend fun executeConnected(request: VoiceCommandRequest): String {
+    private suspend fun executeConnected(request: VoiceCommandRequest, host: String): String {
         val command = request.command
         fun trace(stage: String) {
             if (android.util.Log.isLoggable(VOICE_TV_TAG, android.util.Log.DEBUG))
                 android.util.Log.d(VOICE_TV_TAG, "PowerStage $stage command=$command on=$screenOn ready=${ready.isCompleted} elapsed=${android.os.SystemClock.elapsedRealtime()}")
         }
         trace("requested")
-        val host = prefs.getString("host", "").orEmpty()
-        check(host.isNotBlank() && identity.hasPin(host)) { "Сначала подключи телевизор в пульте" }
         // Other remotes can change power without updating an older vendor session.
         // Re-authenticate on the cached working port to obtain a fresh power snapshot.
         val airHome = VoiceTvFeatures.airHome(context, host)
@@ -227,7 +252,7 @@ internal class VoiceTvController(
         }
         confirmedPlan.keyCode?.let { key -> repeat(request.volumeSteps) { client.sendKey(key) } }
         request.volumePercent?.let { client.launchAppLink("airhome://remote/volume?level=$it") }
-        request.seekSeconds?.let { client.launchAppLink("airhome://remote/seek?seconds=$it") }
+        request.seekSeconds?.let(::seek)
         return when (command) {
             LocalVoiceCommand.FILM -> "Команда: Фильм"
             LocalVoiceCommand.YOUTUBE -> "Команда: YouTube"
@@ -240,7 +265,7 @@ internal class VoiceTvController(
             LocalVoiceCommand.PREVIOUS -> "Команда: Предыдущее"
             LocalVoiceCommand.SEEK -> {
                 val seconds = checkNotNull(request.seekSeconds)
-                "Команда: ${if (seconds < 0) "Отмотай" else "Перемотай"} ${belowevolve.shared.design.SeekText.duration(seconds)}"
+                "Команда: ${if (seconds < 0) "Отмотай" else "Перемотай"} ${SeekText.duration(seconds)}"
             }
             LocalVoiceCommand.VOLUME_UP -> volumeStepResult("Громче", request.volumeSteps)
             LocalVoiceCommand.VOLUME_DOWN -> volumeStepResult("Тише", request.volumeSteps)
@@ -248,6 +273,8 @@ internal class VoiceTvController(
             else -> if (power == true) "Телевизор включён" else "Телевизор выключен"
         }
     }
+
+    private fun seek(seconds: Int) = client.launchAppLink("airhome://remote/seek?seconds=$seconds")
 
     private fun volumeStepResult(direction: String, steps: Int): String = "Команда: $direction" +
         if (steps == 1) "" else " на $steps ${if (steps in 2..4) "шага" else "шагов"}"
